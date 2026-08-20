@@ -1,5 +1,6 @@
 {
     "terminal.integrated.env.windows": {
         "CUDA_VISIBLE_DEVICES": ""
-    }
+    },
+    "python.pythonPath": "/workspace/miniconda3/envs/NafNet/bin/python"
 }

@@ -13,3 +13,6 @@ site-packages/
 *.pyd
 *.so
 *.dll
+*.nqz
+.eggs/
+*.npz

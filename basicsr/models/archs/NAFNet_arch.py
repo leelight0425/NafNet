@@ -137,26 +137,14 @@ def tile_psf_feature(psf_batch, psf_encoder, patch_size):
 
 class NAFNet(nn.Module):
 
-<<<<<<< HEAD
-    def __init__(self, img_channel=3, width=16, middle_blk_num=1, enc_blk_nums=[], dec_blk_nums=[],
-                 out_channel=None):
-=======
     def __init__(self, img_channel=3, width=16, middle_blk_num=1,
                  enc_blk_nums=[], dec_blk_nums=[],
                  out_channel=None, kernel_channels=0):
->>>>>>> 10271d7 (add_psfencoder)
         super().__init__()
 
         if out_channel is None:
             out_channel = img_channel
         self.out_channel = out_channel
-<<<<<<< HEAD
-
-        self.intro = nn.Conv2d(in_channels=img_channel, out_channels=width, kernel_size=3, padding=1, stride=1, groups=1,
-                              bias=True)
-        self.ending = nn.Conv2d(in_channels=width, out_channels=out_channel, kernel_size=3, padding=1, stride=1, groups=1,
-                              bias=True)
-=======
         self.kernel_channels = kernel_channels
 
         # PSF encoder
@@ -170,7 +158,6 @@ class NAFNet(nn.Module):
         self.ending = nn.Conv2d(in_channels=width, out_channels=out_channel,
                                 kernel_size=3, padding=1, stride=1,
                                 groups=1, bias=True)
->>>>>>> 10271d7 (add_psfencoder)
 
         self.encoders = nn.ModuleList()
         self.decoders = nn.ModuleList()
@@ -254,13 +241,9 @@ class NAFNetLocal(Local_Base, NAFNet):
         Local_Base.__init__(self)
         if train_size is None:
             img_ch = kwargs.get('img_channel', 3)
-<<<<<<< HEAD
-            train_size = (1, img_ch, 256, 256)
-=======
             k_ch = kwargs.get('kernel_channels', 0)
             total_ch = img_ch + k_ch
             train_size = (1, total_ch, 256, 256)
->>>>>>> 10271d7 (add_psfencoder)
         NAFNet.__init__(self, *args, **kwargs)
 
         N, C, H, W = train_size

@@ -5,18 +5,18 @@
 # Copyright 2018-2020 BasicSR Authors
 # ------------------------------------------------------------------------
 # general settings
-name: NAFNet-PSF-DIV2K-width64
+name: NAFNet-PSF-DIV2K-Gray-psfEnc-width64
 model_type: ImageRestorationModel
 scale: 1
-num_gpu: 1
+num_gpu: 4
 manual_seed: 42
 
 datasets:
   train:
     name: DIV2K-PSF-train
-    type: DIV2KPSFDataset
-    dataroot_gt: ./datasets/DIV2K/DIV2K_train_HR
-    psf_dir: ./npz_07131
+    type: DIV2KPSFGrayDataset
+    dataroot_gt: /mnt/Porject/datasets/DIV2K/DIV2K_train_HR
+    psf_dir: /mnt/Porject/npz_07131
 
     io_backend:
       type: disk
@@ -24,7 +24,7 @@ datasets:
     use_flip: true
     use_rot: true
     # 位置编码：三选一
-    use_xy: false               # 简单 XY 网格 (2ch → LQ=5ch)
+    use_xy: false              # 简单 XY 网格 (2ch → LQ=5ch)
     # use_fourier: true         # 傅里叶位置编码 (NeRF-style)
     # fourier_freqs: 4          #   频段数 L, PE=4×L ch, LQ=3+4L ch
 
@@ -37,15 +37,14 @@ datasets:
 
   val:
     name: DIV2K-PSF-val
-    type: DIV2KPSFDataset
-    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
-    psf_dir: ./npz_07131
+    type: DIV2KPSFGrayDataset
+    dataroot_gt: /mnt/Porject/datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: /mnt/Porject/npz_07131
     io_backend:
       type: disk
     gt_size: 256
     use_flip: false
     use_rot: false
-    use_xy: false
     use_xy: false
     phase: val
 
@@ -53,8 +52,8 @@ datasets:
 network_g:
   type: NAFNetLocal
   width: 64
-  img_channel: 3              # RGB channels (3 if no PE, 5 if XY, 19 if Fourier L=4)
-  out_channel: 3
+  img_channel: 1             # RGB channels (3 if no PE, 5 if XY, 19 if Fourier L=4)
+  out_channel: 1
   kernel_channels: 16          # PSF encoder feature dim (0=disabled, e.g. 16)
   enc_blk_nums: [1, 1, 1, 28]
   middle_blk_num: 1
@@ -62,6 +61,7 @@ network_g:
 
 # path
 path:
+  root: /mnt/Porject
   pretrain_network_g: ~
   strict_load_g: true
   resume_state: ~

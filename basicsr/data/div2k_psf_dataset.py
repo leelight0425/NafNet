@@ -1,20 +1,11 @@
 import cv2
 import numpy as np
 import random
-<<<<<<< HEAD
-from pathlib import Path
-from scipy.signal import convolve2d
-
-from basicsr.utils import FileClient, imfrombytes, img2tensor
-from basicsr.data.data_util import paths_from_lmdb
-=======
 import torch
 from pathlib import Path
-from scipy.signal import convolve2d
+from scipy.ndimage import convolve
 
 from basicsr.utils import img2tensor
->>>>>>> 10271d7 (add_psfencoder)
-from basicsr.data.transforms import augment
 
 
 class DIV2KPSFDataset:
@@ -22,39 +13,21 @@ class DIV2KPSFDataset:
 
     Each training sample:
       - Loads a DIV2K HR image
-      - Randomly crops a patch, records offset
+      - Applies geometric augmentation (flip/rotate) to the full image first
+      - Randomly crops a patch from the augmented image, records offset
       - Finds the nearest PSF kernel (by Euclidean distance to crop offset)
       - Convolves the crop with the PSF in RGB domain to create LQ
-      - Generates XY coordinate channels from global sensor position
-      - Applies augmentation (flip/rotate) to GT and LQ+XY together
+      - Generates XY coordinate channels from the same sensor position
       - Returns {'lq': (5,H,W), 'gt': (3,H,W), ...}
+
+    Augmentation runs BEFORE degradation, so the returned kernel, the XY
+    channels and the blur actually applied always describe the same sensor
+    position (no flipped/rotated kernel mismatch).
     """
 
     def __init__(self, opt):
         self.opt = opt
 
-<<<<<<< HEAD
-        # ---- file client (io backend) ----
-        self.file_client = None
-        self.io_backend_opt = opt['io_backend']
-        self.backend_type = self.io_backend_opt['type']
-        dataroot_gt = opt['dataroot_gt']
-
-        # ---- Scan DIV2K images ----
-        if self.backend_type == 'lmdb':
-            # LMDB: read keys from meta_info.txt
-            self.io_backend_opt['db_paths'] = [dataroot_gt]
-            self.io_backend_opt['client_keys'] = ['gt']
-            self.gt_paths = paths_from_lmdb(dataroot_gt)
-        else:
-            # Disk: scan folder for image files
-            exts = {'.png', '.jpg', '.jpeg', '.bmp'}
-            self.gt_paths = sorted(
-                str(p) for p in Path(dataroot_gt).glob('*')
-                if p.suffix.lower() in exts
-            )
-
-=======
         # ---- Scan DIV2K images ----
         dataroot_gt = opt['dataroot_gt']
         exts = {'.png', '.jpg', '.jpeg', '.bmp'}
@@ -62,7 +35,6 @@ class DIV2KPSFDataset:
             str(p) for p in Path(dataroot_gt).glob('*')
             if p.suffix.lower() in exts
         )
->>>>>>> 10271d7 (add_psfencoder)
         if len(self.gt_paths) == 0:
             raise FileNotFoundError(f"No image files found in {dataroot_gt}")
 
@@ -85,6 +57,24 @@ class DIV2KPSFDataset:
         # Fixed sensor dimensions
         self.sensor_w = 4080
         self.sensor_h = 3060
+
+        # ---- Edge PSF filter (for validation) ----
+        self.psf_edge_threshold = opt.get('psf_edge_threshold', 0)
+        if self.psf_edge_threshold > 0 and not self.is_train:
+            dist_left   = self.psf_centers[:, 0]
+            dist_right  = self.sensor_w - self.psf_centers[:, 0]
+            dist_top    = self.psf_centers[:, 1]
+            dist_bottom = self.sensor_h - self.psf_centers[:, 1]
+            edge_mask = (
+                np.minimum(np.minimum(dist_left, dist_right),
+                           np.minimum(dist_top, dist_bottom))
+                < self.psf_edge_threshold
+            )
+            self.psf_edge_pool = np.where(edge_mask)[0].tolist()
+            print(f'  [DIV2KPSFDataset] Edge PSF pool: {len(self.psf_edge_pool)} / '
+                  f'{len(self.psf_centers)} (threshold={self.psf_edge_threshold})')
+        else:
+            self.psf_edge_pool = None
 
         # ---- Settings ----
         self.gt_size = opt.get('gt_size', 256)
@@ -119,23 +109,17 @@ class DIV2KPSFDataset:
 
     @staticmethod
     def _psf_convolve_rgb(image, psf):
-        """Per-channel PSF convolution in RGB domain."""
-<<<<<<< HEAD
-=======
-        image = image.astype(np.float64)
-        psf = psf.astype(np.float64)
->>>>>>> 10271d7 (add_psfencoder)
+        """Per-channel PSF convolution in RGB domain.
+
+        Uses scipy.ndimage.convolve with mode='reflect' (≈ symmetric / 'symm').
+        """
+        image = np.ascontiguousarray(image, dtype=np.float64)
+        psf = np.ascontiguousarray(psf, dtype=np.float64)
         convolved = np.zeros_like(image)
         for ch in range(3):
-            convolved[:, :, ch] = convolve2d(
-                image[:, :, ch], psf[:, :, ch],
-                mode='same', boundary='symm'
-            )
-<<<<<<< HEAD
-        return convolved
-=======
+            convolved[:, :, ch] = convolve(
+                image[:, :, ch], psf[:, :, ch], mode='reflect')
         return convolved.astype(np.float32)
->>>>>>> 10271d7 (add_psfencoder)
 
     def _make_xy_grid(self, h, w, sensor_x, sensor_y, step_x, step_y):
         """Create XY coordinate grid using global sensor coordinates.
@@ -158,60 +142,7 @@ class DIV2KPSFDataset:
         xx, yy = np.meshgrid(xs_norm, ys_norm)
         return np.stack([xx, yy], axis=2)
 
-    def _augment_with_xy(self, img_gt, img_lq, xy_grid):
-        """Apply flip/rotate augmentation to GT, LQ, and XY together.
-
-        XY channels are corrected after spatial transforms:
-        - hflip: negate x
-        - vflip: negate y
-        - rot90: swap x and y channels
-        """
-        hflip = self.use_flip and random.random() < 0.5
-        vflip = self.use_rot and random.random() < 0.5
-        rot90 = self.use_rot and random.random() < 0.5
-
-        imgs = [img_gt, img_lq, xy_grid]
-        result = []
-        for img in imgs:
-            if hflip:
-                img = cv2.flip(img, 1)
-            if vflip:
-                img = cv2.flip(img, 0)
-            if rot90:
-                img = img.transpose(1, 0, 2)
-            result.append(img)
-
-        img_gt, img_lq, xy_grid = result
-
-        # Fix XY channel signs after spatial transform
-        if hflip:
-            xy_grid[:, :, 0] = -xy_grid[:, :, 0]
-        if vflip:
-            xy_grid[:, :, 1] = -xy_grid[:, :, 1]
-        if rot90:
-            xy_grid = xy_grid[:, :, [1, 0]]
-
-        return img_gt, img_lq, xy_grid
-
     def __getitem__(self, index):
-<<<<<<< HEAD
-        if self.file_client is None:
-            self.file_client = FileClient(
-                self.io_backend_opt.pop('type'), **self.io_backend_opt)
-
-        gt_path = self.gt_paths[index]
-
-        # ---- 1. Load GT (disk or lmdb), BGR → RGB ----
-        if self.backend_type == 'lmdb':
-            img_bytes = self.file_client.get(gt_path, 'gt')
-            img_gt = imfrombytes(img_bytes, float32=True)  # BGR, float32, [0,1]
-            img_gt = cv2.cvtColor(img_gt, cv2.COLOR_BGR2RGB)  # → RGB
-        else:
-            img_gt = cv2.imread(gt_path)
-            if img_gt is None:
-                raise IOError(f"Failed to read image: {gt_path}")
-            img_gt = cv2.cvtColor(img_gt, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-=======
         gt_path = self.gt_paths[index]
 
         # ---- 1. Load GT, BGR → RGB ----
@@ -219,7 +150,6 @@ class DIV2KPSFDataset:
         if img_gt is None:
             raise IOError(f"Failed to read image: {gt_path}")
         img_gt = cv2.cvtColor(img_gt, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
->>>>>>> 10271d7 (add_psfencoder)
         h_img, w_img = img_gt.shape[:2]
 
         # ---- 2. Pad if smaller than gt_size ----
@@ -230,62 +160,80 @@ class DIV2KPSFDataset:
                 img_gt, 0, h_pad, 0, w_pad, cv2.BORDER_REFLECT)
             h_img, w_img = img_gt.shape[:2]
 
-        # ---- 3. Crop + select PSF ----
+        # ---- 3. Geometric augmentation BEFORE degradation ----
+        # Flip/rotate the full image first; PSF selection, convolution and XY
+        # are then all derived from the augmented crop position.
+        if self.is_train and (self.use_flip or self.use_rot):
+            hflip = self.use_flip and random.random() < 0.5
+            vflip = self.use_rot and random.random() < 0.5
+            rot90 = self.use_rot and random.random() < 0.5
+            if hflip:
+                img_gt = img_gt[:, ::-1, :].copy()
+            if vflip:
+                img_gt = img_gt[::-1, :, :].copy()
+            if rot90:
+                img_gt = img_gt.transpose(1, 0, 2).copy()
+            h_img, w_img = img_gt.shape[:2]
+
+        # ---- 4. Crop + select PSF (in the augmented image) ----
         if self.is_train:
             top = random.randint(0, h_img - self.gt_size)
             left = random.randint(0, w_img - self.gt_size)
             psf_idx = self._find_nearest_psf(left, top, w_img, h_img)
-        else:
-            # Validation: deterministic center crop + random PSF
+            psf_xy_top, psf_xy_left = top, left
+        elif self.psf_edge_pool is not None:
             top = (h_img - self.gt_size) // 2
             left = (w_img - self.gt_size) // 2
-            psf_idx = random.randint(0, len(self.psf_kernels) - 1)
+            psf_idx = random.choice(self.psf_edge_pool)
+            # XY from the PSF's own sensor position
+            psf_xy_top = psf_xy_left = None
+        else:
+            top = (h_img - self.gt_size) // 2
+            left = (w_img - self.gt_size) // 2
+            rand_top = random.randint(0, h_img - self.gt_size)
+            rand_left = random.randint(0, w_img - self.gt_size)
+            psf_idx = self._find_nearest_psf(rand_left, rand_top, w_img, h_img)
+            psf_xy_top, psf_xy_left = rand_top, rand_left
 
-        img_gt = img_gt[top:top + self.gt_size, left:left + self.gt_size, :]
+        img_gt = img_gt[top:top + self.gt_size, left:left + self.gt_size, :].copy()
 
-        # ---- 4. PSF convolution: GT → LQ (RGB domain) ----
+        # ---- 5. PSF convolution: augmented GT → LQ (RGB domain) ----
         psf = self.psf_kernels[psf_idx]
         img_lq = self._psf_convolve_rgb(img_gt, psf)
         img_lq = np.clip(img_lq, 0.0, 1.0)
 
-        # ---- 5. Augmentation & XY channel handling ----
+        # ---- 6. XY channel handling ----
         if self.use_xy:
-            # Generate XY grid from global sensor coords, then augment together
-            sensor_x, sensor_y = self._map_offset_to_sensor(left, top, w_img, h_img)
             step_x = self.sensor_w / w_img
             step_y = self.sensor_h / h_img
+
+            if self.psf_edge_pool is not None and not self.is_train:
+                # Edge PSF mode: XY from PSF's own sensor position (patch center)
+                psf_cx, psf_cy = self.psf_centers[psf_idx]
+                half_sx = (self.gt_size / 2) * step_x
+                half_sy = (self.gt_size / 2) * step_y
+                sensor_x = psf_cx - half_sx
+                sensor_y = psf_cy - half_sy
+            else:
+                sensor_x, sensor_y = self._map_offset_to_sensor(
+                    psf_xy_left, psf_xy_top, w_img, h_img)
             xy_grid = self._make_xy_grid(self.gt_size, self.gt_size,
                                           sensor_x, sensor_y, step_x, step_y)
 
-            if self.is_train and (self.use_flip or self.use_rot):
-                img_gt, img_lq, xy_grid = self._augment_with_xy(
-                    img_gt, img_lq, xy_grid)
-
             # Stack LQ + XY → (H, W, 5)
             img_lq = np.concatenate([img_lq, xy_grid], axis=2)
-        else:
-            # No XY channels: augment GT+LQ only
-            if self.is_train and (self.use_flip or self.use_rot):
-                img_gt, img_lq = augment(
-                    [img_gt, img_lq], self.use_flip, self.use_rot)
 
-        # ---- 6. Convert to tensor (already RGB, no BGR→RGB needed) ----
+        # ---- 7. Convert to tensor (already RGB, no BGR→RGB needed) ----
         img_gt_t = img2tensor(img_gt, bgr2rgb=False, float32=True)   # (3, H, W)
         img_lq_t = img2tensor(img_lq, bgr2rgb=False, float32=True)   # (3|5, H, W)
-<<<<<<< HEAD
-=======
         kernel_t = torch.from_numpy(psf.transpose(2, 0, 1)).float()  # (3, 31, 31)
->>>>>>> 10271d7 (add_psfencoder)
 
         return {
             'lq': img_lq_t,
             'gt': img_gt_t,
             'lq_path': gt_path,
             'gt_path': gt_path,
-<<<<<<< HEAD
-=======
             'psf_cx': int(self.psf_centers[psf_idx][0]),
             'psf_cy': int(self.psf_centers[psf_idx][1]),
             'kernel': kernel_t,
->>>>>>> 10271d7 (add_psfencoder)
         }
