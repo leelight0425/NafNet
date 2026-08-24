@@ -2,7 +2,7 @@
 # NAFNet-PSF 批量测试配置
 # 用法: python basicsr/test.py -opt options/test/DIV2K/NAFNet-psf-test.yml
 # ------------------------------------------------------------------------
-name: NAFNet-PSF-DIV2K-test
+name: NAFNet-PSF-DIV2K-psfenc-gray-test
 model_type: ImageRestorationModel
 scale: 1
 num_gpu: 0
@@ -21,11 +21,11 @@ datasets:
     gt_size: 256
     use_flip: false
     use_rot: false
-    use_xy: true
+    use_xy: false
 
 network_g:
   type: NAFNet
-  img_channel: 3
+  img_channel: 1
   out_channel: 1
   width: 64
   enc_blk_nums: [1, 1, 1, 28]
@@ -34,7 +34,7 @@ network_g:
 
 path:
   # # root: ./
-  pretrain_network_g: E:\model\experiments-nafnet-NonePE\NAFNet-PSF-DIV2K-width64\models\net_g_latest.pth
+  pretrain_network_g: E:\model\NAFNet-PSF-DIV2K-Gray-xy-width64\models\net_g_latest.pth
   strict_load_g: false
 
 val:

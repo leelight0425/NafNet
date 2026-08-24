@@ -2,7 +2,7 @@
 # NAFNet-PSF 批量测试配置
 # 用法: python basicsr/test.py -opt options/test/DIV2K/NAFNet-psf-test.yml
 # ------------------------------------------------------------------------
-name: NAFNet-PSF-DIV2K-xy-gray-test
+name: NAFNet-PSF-DIV2K-psfenc-test
 model_type: ImageRestorationModel
 scale: 1
 num_gpu: 0
@@ -11,6 +11,7 @@ manual_seed: 42
 datasets:
 
   val:
+    psf_edge_threshold: 500
     name: DIV2K-PSF-val
     type: DIV2KPSFDataset
     dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
@@ -25,7 +26,7 @@ datasets:
 network_g:
   type: NAFNet
   img_channel: 3
-  out_channel: 1
+  out_channel: 3
   width: 64
   enc_blk_nums: [1, 1, 1, 28]
   middle_blk_num: 1
