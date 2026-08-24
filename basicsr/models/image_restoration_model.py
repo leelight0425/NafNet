@@ -310,7 +310,7 @@ class ImageRestorationModel(BaseModel):
                 torch.cuda.empty_cache()
 
             if save_img:
-                if sr_img.shape[2] == 6:
+                if sr_img.ndim == 3 and sr_img.shape[2] == 6:
                     L_img = sr_img[:, :, :3]
                     R_img = sr_img[:, :, 3:]
 

@@ -4,6 +4,10 @@
 # Modified from BasicSR (https://github.com/xinntao/BasicSR)
 # Copyright 2018-2020 BasicSR Authors
 # ------------------------------------------------------------------------
+import sys
+sys.path.insert(0, r'e:\code\NAFNet')
+
+from basicsr.data import create_dataloader, create_dataset
 import logging
 import torch
 from os import path as osp

@@ -36,6 +36,7 @@ datasets:
     prefetch_mode: ~
 
   val:
+    psf_edge_threshold: 500
     name: DIV2K-PSF-val
     type: DIV2KPSFGrayDataset
     dataroot_gt: /mnt/Porject/datasets/DIV2K/DIV2K_valid_HR

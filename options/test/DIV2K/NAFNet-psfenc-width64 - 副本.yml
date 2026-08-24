@@ -1,0 +1,50 @@
+name: NAFNet-PSF-DIV2K-Gray-psfEnc-test
+model_type: ImageRestorationModel
+scale: 1
+num_gpu: 4
+manual_seed: 42
+
+datasets:
+  val:
+    name: DIV2K-PSF-Gray-test
+    type: DIV2KPSFGrayDataset
+    dataroot_gt: /mnt/Porject/datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: /mnt/Porject/npz_07131
+    io_backend:
+      type: disk
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    use_xy: false
+    psf_edge_threshold: 500
+    phase: val
+
+network_g:
+  type: NAFNetLocal
+  width: 64
+  img_channel: 1
+  out_channel: 1
+  kernel_channels: 16
+  enc_blk_nums: [1, 1, 1, 28]
+  middle_blk_num: 1
+  dec_blk_nums: [1, 1, 1, 1]
+
+path:
+  root: /mnt/Porject
+  pretrain_network_g: /mnt/Porject/experiments/NAFNet-PSF-DIV2K-Gray-xy-psfEnc-width64/models/net_g_latest.pth
+  strict_load_g: true
+
+val:
+  save_img: true
+  rgb2bgr: false
+  use_image: true
+
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+    ssim:
+      type: calculate_ssim
+      crop_border: 0
+      test_y_channel: false

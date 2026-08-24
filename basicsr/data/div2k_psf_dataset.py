@@ -27,6 +27,8 @@ class DIV2KPSFDataset:
 
     def __init__(self, opt):
         self.opt = opt
+        self.phase = opt.get('phase', 'train')
+        self.is_train = (self.phase == 'train')
 
         # ---- Scan DIV2K images ----
         dataroot_gt = opt['dataroot_gt']
@@ -81,8 +83,6 @@ class DIV2KPSFDataset:
         self.use_flip = opt.get('use_flip', True)
         self.use_rot = opt.get('use_rot', True)
         self.use_xy = opt.get('use_xy', True)
-        self.phase = opt.get('phase', 'train')
-        self.is_train = (self.phase == 'train')
 
         xy_info = '5ch (RGB+XY)' if self.use_xy else '3ch (RGB)'
         print(f'  [DIV2KPSFDataset] {len(self.gt_paths)} images | {len(self.psf_kernels)} PSF kernels | '
@@ -106,6 +106,41 @@ class DIV2KPSFDataset:
         sx, sy = self._map_offset_to_sensor(offset_x, offset_y, img_w, img_h)
         dists = np.sum((self.psf_centers - [sx, sy]) ** 2, axis=1)
         return int(np.argmin(dists))
+
+    def _sample_edge_crop(self, img_w, img_h):
+        """Sample a crop position in a sensor edge strip."""
+        max_top = img_h - self.gt_size
+        max_left = img_w - self.gt_size
+        max_sensor_x = self._map_offset_to_sensor(
+            max_left, 0, img_w, img_h)[0]
+        max_sensor_y = self._map_offset_to_sensor(
+            0, max_top, img_w, img_h)[1]
+        threshold = self.psf_edge_threshold
+
+        side = random.choice(('left', 'right', 'top', 'bottom'))
+        if side == 'left':
+            sensor_x = random.uniform(0, min(threshold, max_sensor_x))
+            sensor_y = random.uniform(0, max_sensor_y)
+        elif side == 'right':
+            sensor_x = random.uniform(
+                max(0, max_sensor_x - threshold), max_sensor_x)
+            sensor_y = random.uniform(0, max_sensor_y)
+        elif side == 'top':
+            sensor_x = random.uniform(0, max_sensor_x)
+            sensor_y = random.uniform(0, min(threshold, max_sensor_y))
+        else:
+            sensor_x = random.uniform(0, max_sensor_x)
+            sensor_y = random.uniform(
+                max(0, max_sensor_y - threshold), max_sensor_y)
+
+        left = int(round(sensor_x / max(self.sensor_w - 1, 1) *
+                         max(img_w - 1, 1)))
+        top = int(round(sensor_y / max(self.sensor_h - 1, 1) *
+                        max(img_h - 1, 1)))
+        left = int(np.clip(left, 0, max_left))
+        top = int(np.clip(top, 0, max_top))
+        psf_idx = self._find_nearest_psf(left, top, img_w, img_h)
+        return top, left, psf_idx
 
     @staticmethod
     def _psf_convolve_rgb(image, psf):
@@ -182,11 +217,8 @@ class DIV2KPSFDataset:
             psf_idx = self._find_nearest_psf(left, top, w_img, h_img)
             psf_xy_top, psf_xy_left = top, left
         elif self.psf_edge_pool is not None:
-            top = (h_img - self.gt_size) // 2
-            left = (w_img - self.gt_size) // 2
-            psf_idx = random.choice(self.psf_edge_pool)
-            # XY from the PSF's own sensor position
-            psf_xy_top = psf_xy_left = None
+            top, left, psf_idx = self._sample_edge_crop(w_img, h_img)
+            psf_xy_top, psf_xy_left = top, left
         else:
             top = (h_img - self.gt_size) // 2
             left = (w_img - self.gt_size) // 2
@@ -206,17 +238,8 @@ class DIV2KPSFDataset:
         if self.use_xy:
             step_x = self.sensor_w / w_img
             step_y = self.sensor_h / h_img
-
-            if self.psf_edge_pool is not None and not self.is_train:
-                # Edge PSF mode: XY from PSF's own sensor position (patch center)
-                psf_cx, psf_cy = self.psf_centers[psf_idx]
-                half_sx = (self.gt_size / 2) * step_x
-                half_sy = (self.gt_size / 2) * step_y
-                sensor_x = psf_cx - half_sx
-                sensor_y = psf_cy - half_sy
-            else:
-                sensor_x, sensor_y = self._map_offset_to_sensor(
-                    psf_xy_left, psf_xy_top, w_img, h_img)
+            sensor_x, sensor_y = self._map_offset_to_sensor(
+                psf_xy_left, psf_xy_top, w_img, h_img)
             xy_grid = self._make_xy_grid(self.gt_size, self.gt_size,
                                           sensor_x, sensor_y, step_x, step_y)
 

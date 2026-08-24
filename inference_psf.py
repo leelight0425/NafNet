@@ -9,9 +9,9 @@ Examples:
     python inference_psf.py --mode gray_psfenc --input blurry.png \
         --psf path/to/kernel.npz --output deblur.png --model checkpoint.pth
 
-    # Select a position-dependent kernel for each tile and simulate blur
-    python inference_psf.py --mode gray_psfenc --input clean.png \
-        --psf_dir npz_07131 --simulate_blur --output deblur.png \
+    # Select a position-dependent kernel for each tile of a real photo
+    python inference_psf.py --mode gray_psfenc --input blurry.png \
+        --psf_dir npz_07131 --output deblur.png \
         --model checkpoint.pth
 """
 
@@ -23,7 +23,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from scipy.signal import convolve2d
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from basicsr.models.archs.NAFNet_arch import NAFNet, NAFNetLocal
@@ -185,8 +184,7 @@ def inference_full(net,
     h_img, w_img = image.shape[:2]
     out_channels = 1 if mode == 'gray_psfenc' else 3
 
-    if tile_size is None and (mode == 'gray_psfenc'
-                              or (simulate_blur and psf_bank is not None)):
+    if tile_size is None and mode == 'gray_psfenc':
         tile_size = 256
 
     def run_tile(tile, top, left):
@@ -196,11 +194,6 @@ def inference_full(net,
             psf_entry = select_psf(psf_bank, top, left, h_img, w_img)
         else:
             psf_entry = None
-
-        if simulate_blur:
-            if psf_entry is None:
-                raise ValueError('PSF is required when --simulate_blur is set')
-            tile = simulate_blur_image(tile, psf_entry['psf'], mode)
 
         kernel = psf_entry['kernel'] if psf_entry is not None else None
         return process_tile(net, tile, top, left, h_img, w_img, device,
@@ -230,24 +223,6 @@ def inference_full(net,
     return (result / count).round().clip(0, 255).astype(np.uint8)
 
 
-def simulate_blur_image(image, psf, mode):
-    """Apply one selected PSF to an image tile for pipeline testing."""
-    if mode == 'gray_psfenc':
-        image_float = image.astype(np.float32) / 255.0
-        blurred = convolve2d(
-            image_float, psf[:, :, 0], mode='same', boundary='symm')
-        return np.clip(blurred * 255, 0, 255).astype(np.uint8)
-
-    blurred = np.zeros_like(image, dtype=np.float32)
-    for ch in range(3):
-        blurred[:, :, ch] = convolve2d(
-            image[:, :, ch].astype(np.float32) / 255.0,
-            psf[:, :, ch],
-            mode='same',
-            boundary='symm')
-    return np.clip(blurred * 255, 0, 255).astype(np.uint8)
-
-
 def main():
     parser = argparse.ArgumentParser(description='NAFNet-PSF inference')
     parser.add_argument(
@@ -269,10 +244,6 @@ def main():
     parser.add_argument('--psf', type=str, default=None, help='one PSF .npz')
     parser.add_argument(
         '--psf_dir', type=str, default=None, help='directory of PSF .npz files')
-    parser.add_argument(
-        '--simulate_blur',
-        action='store_true',
-        help='blur each tile with its selected PSF before inference')
     parser.add_argument('--tile_size', type=int, default=None)
     parser.add_argument(
         '--device',
@@ -286,8 +257,6 @@ def main():
         parser.error(f'PSF directory does not exist: {args.psf_dir}')
     if args.psf is not None and args.psf_dir is not None:
         parser.error('use either --psf or --psf_dir, not both')
-    if args.simulate_blur and args.psf is None and args.psf_dir is None:
-        parser.error('--simulate_blur requires --psf or --psf_dir')
     if args.mode == 'gray_psfenc' and args.psf is None and args.psf_dir is None:
         parser.error('gray_psfenc requires --psf_dir or --psf')
 
@@ -345,7 +314,6 @@ def main():
         mode=args.mode,
         fixed_psf=fixed_psf,
         psf_bank=psf_bank,
-        simulate_blur=args.simulate_blur,
         tile_size=args.tile_size)
 
     os.makedirs(os.path.dirname(args.output) or '.', exist_ok=True)

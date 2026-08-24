@@ -12,7 +12,7 @@ All upstream GoPro/SIDD/REDS/NAFSSR configs were deleted — only DIV2K PSF conf
 - Train: `python basicsr/train.py -opt options/train/DIV2K/NAFNet-psfenc-width64.yml`
 - Test: `python basicsr/test.py -opt options/test/DIV2K/NAFNet-psfenc-width64.yml`
 - Single-image RGB+XY inference: `python inference_psf.py --mode rgb_xy --input <img> --output <out> [--model <ckpt.pth>]` (omitting `--model` auto-picks the latest `.pth` in `experiments/NAFNet-PSF-DIV2K-width64/models/`).
-- Single-image gray PSF-encoder inference: `python inference_psf.py --mode gray_psfenc --input <img> --psf_dir ./npz_07131 --output <out> [--model <ckpt.pth>]`; each tile selects the nearest kernel by sensor position. Add `--simulate_blur` only when the input is clean and should be degraded first. The PSF kernel is required because the encoder is conditioned on it.
+- Single-image gray PSF-encoder inference: `python inference_psf.py --mode gray_psfenc --input <img> --psf_dir ./npz_07131 --output <out> [--model <ckpt.pth>]`; this is for real blurred photos, and each tile selects the nearest kernel by sensor position. Simulation belongs in `basicsr/test.py` via the PSF dataset. The PSF kernel is required because the encoder is conditioned on it.
 
 All dataset paths in configs are relative to the repo root (resolved from `options.py`), so always run from `E:\code\NAFNet`.
 
