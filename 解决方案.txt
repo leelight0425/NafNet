@@ -1,0 +1,31 @@
+
+sed -i 's/PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+sed -i 's/PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+service ssh restart
+wget https://repo.anaconda.com/miniconda/Miniconda3-py39_4.12.0-Linux-x86_64.sh -O miniconda.sh
+
+# 安装到指定目录
+bash miniconda.sh -b -p /workspace/miniconda3
+
+# 清理
+rm miniconda.sh
+
+/workspace/miniconda3/bin/conda init bash
+source ~/.bashrc
+
+conda --version
+# 应显示 conda 4.12.0
+
+# 创建新环境：
+conda create -n NafNet python=3.9.5 -y
+conda activate NafNet
+
+# 安装 PyTorch
+pip install torch==1.11.0+cu113 torchvision==0.12.0+cu113 torchaudio==0.11.0 --extra-index-url https://download.pytorch.org/whl/cu113
+conda env config vars set PYTHONPATH="/mnt/Porject/NAFNET:$PYTHONPATH"
+
+echo 'export PYTHONPATH="/root/Project/Restormer:$PYTHONPATH"' >> ~/.bashrc
+source ~/.bashrc
+conda install "numpy<2.0"
+#分布式训练
+torchrun --nproc_per_node=4 basicsr/train.py

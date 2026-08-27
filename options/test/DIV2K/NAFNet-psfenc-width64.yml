@@ -39,8 +39,8 @@ path:
 
 val:
   save_img: true
-  rgb2bgr: true
-  use_image: true
+  rgb2bgr: false
+  use_image: false
 
   metrics:
     psnr:

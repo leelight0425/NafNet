@@ -1,9 +1,17 @@
 """Single-image inference for the NAFNet PSF variants.
 
 Examples:
+    # Base RGB model (no XY, no PSF encoder)
+    python inference_psf.py --mode base --input blurry.png \
+        --output deblur.png --model checkpoint.pth
+
     # RGB + XY model
     python inference_psf.py --mode rgb_xy --input blurry.png \
         --output deblur.png --model checkpoint.pth
+
+    # RGB PSF-encoder model with a known kernel
+    python inference_psf.py --mode rgb_psfenc --input blurry.png \
+        --psf path/to/kernel.npz --output deblur.png --model checkpoint.pth
 
     # Gray PSF-encoder model with a known kernel
     python inference_psf.py --mode gray_psfenc --input blurry.png \
@@ -62,7 +70,7 @@ def load_psf(psf_path, mode):
 def make_psf_entry(psf_path, mode):
     psf, cx, cy = load_psf(psf_path, mode)
     kernel = None
-    if mode == 'gray_psfenc':
+    if mode in ('gray_psfenc', 'rgb_psfenc'):
         kernel = torch.from_numpy(psf.transpose(2, 0, 1)).float()
     return {
         'path': str(psf_path),
@@ -100,7 +108,11 @@ def load_model(model_path,
     """Load a checkpoint with architecture settings matching the mode."""
     if mode == 'gray_psfenc':
         img_channel, out_channel, kernel_channels = 1, 1, 16
-    else:
+    elif mode == 'rgb_psfenc':
+        img_channel, out_channel, kernel_channels = 3, 3, 16
+    elif mode == 'base':
+        img_channel, out_channel, kernel_channels = 3, 3, 0
+    else:  # rgb_xy
         img_channel, out_channel, kernel_channels = 5, 3, 0
 
     net_cls = NAFNetLocal if network == 'local' else NAFNet
@@ -153,7 +165,9 @@ def process_tile(net,
         if tile.ndim == 3:
             tile = cv2.cvtColor(tile, cv2.COLOR_RGB2GRAY)
         lq = tile.astype(np.float32)[..., None] / 255.0
-    else:
+    elif mode in ('base', 'rgb_psfenc'):
+        lq = tile.astype(np.float32) / 255.0
+    else:  # rgb_xy
         xy = make_xy_grid(h, w, top, left, img_h, img_w)
         lq = np.concatenate([
             tile.astype(np.float32) / 255.0, xy
@@ -184,7 +198,7 @@ def inference_full(net,
     h_img, w_img = image.shape[:2]
     out_channels = 1 if mode == 'gray_psfenc' else 3
 
-    if tile_size is None and mode == 'gray_psfenc':
+    if tile_size is None:
         tile_size = 256
 
     def run_tile(tile, top, left):
@@ -223,28 +237,161 @@ def inference_full(net,
     return (result / count).round().clip(0, 255).astype(np.uint8)
 
 
+CFA_TO_CV2 = {
+    'RGGB': cv2.COLOR_BayerRGGB2RGB,
+    'GRBG': cv2.COLOR_BayerGRBG2RGB,
+    'BGGR': cv2.COLOR_BayerBGGR2RGB,
+    'GBRG': cv2.COLOR_BayerGBRG2RGB,
+}
+
+
+def _looks_like_bayer(arr):
+    """Heuristic: a Bayer CFA has strong checkerboard structure, so the
+    correlation between adjacent pixels (shift-1) is much lower than the
+    correlation between same-color pixels (shift-2)."""
+    if arr.size < 8:
+        return False
+    a = arr[::8].ravel().astype(np.float64)
+    c1 = np.corrcoef(a[:-1], a[1:])[0, 1]
+    c2 = np.corrcoef(a[:-2], a[2:])[0, 1]
+    return c2 > c1 + 0.05
+
+
+def _normalize_raw_array(arr, mode, cfa, black_level, white_level,
+                         input_format='auto'):
+    """Convert an array loaded from .npy/.npz into an HWC uint8 image.
+
+    - 2D integer array -> bayer raw: black/white normalization then demosaic
+      to RGB (CFA pattern configurable via `cfa`).
+    - 2D float array  -> bayer if `input_format=bayer` or auto-detected
+      (checkerboard structure), otherwise treated as a gray image in [0, 1].
+    - 3D array        -> RGB(A)/single-channel image, float [0,1] or integer.
+    """
+    if arr.ndim == 2:
+        is_bayer = (input_format == 'bayer'
+                    or (input_format == 'auto'
+                        and (arr.dtype.kind in 'iu' or _looks_like_bayer(arr))))
+        if is_bayer:
+            if arr.dtype.kind in 'iu':
+                raw = arr.astype(np.float32)
+                raw = (raw - black_level) / max(white_level - black_level,
+                                                1e-6)
+            else:
+                raw = arr.astype(np.float32)
+                if raw.size > 0 and raw.max() > 1.5:
+                    raw = (raw - black_level) / max(
+                        white_level - black_level, 1e-6)
+            raw = np.clip(raw, 0.0, 1.0)
+            bayer = (raw * 255.0).round().astype(np.uint8)
+            if bayer.shape[0] % 2 or bayer.shape[1] % 2:
+                raise IOError(
+                    f'Bayer array must have even dimensions, got {bayer.shape}'
+                )
+            print(f'  bayer raw ({arr.dtype}, {cfa}) -> RGB demosaic')
+            return cv2.cvtColor(bayer, CFA_TO_CV2[cfa])
+        gray = np.clip(arr.astype(np.float32), 0.0, 1.0)
+        if mode == 'gray_psfenc':
+            return (gray * 255.0).round().astype(np.uint8)
+        rgb = np.stack([gray] * 3, axis=2)
+        return (rgb * 255.0).round().astype(np.uint8)
+
+    if arr.ndim == 3:
+        if arr.shape[2] not in (1, 3, 4):
+            raise IOError(f'Unsupported channel count {arr.shape[2]}')
+        if arr.dtype.kind in 'iu':
+            info = np.iinfo(arr.dtype)
+            arr = arr.astype(np.float32) / max(info.max, 1) * 255.0
+        else:
+            arr = arr.astype(np.float32)
+            if arr.size > 0 and arr.max() <= 1.0:
+                arr = arr * 255.0
+        arr = np.clip(arr, 0, 255)
+        if arr.shape[2] == 4:
+            arr = arr[:, :, :3]
+        if arr.shape[2] == 1:
+            arr = arr[:, :, 0]
+            if mode != 'gray_psfenc':
+                arr = np.stack([arr] * 3, axis=2)
+        return arr.round().astype(np.uint8)
+
+    raise IOError(f'Unsupported array shape {arr.shape}')
+
+
+def load_image_from_array(array_path, mode, cfa, black_level, white_level,
+                          input_format='auto'):
+    """Load a .npy/.npz array and convert it to an HWC uint8 image."""
+    loader = np.load(str(array_path), allow_pickle=False)
+    if isinstance(loader, np.lib.npyio.NpzFile):
+        arrays = [v for v in loader.values() if isinstance(v, np.ndarray)]
+        loader.close()
+        if not arrays:
+            raise IOError(f'No arrays found in {array_path}')
+        arr = max(arrays, key=lambda a: a.size)
+    else:
+        arr = loader
+    return _normalize_raw_array(arr, mode, cfa, black_level, white_level,
+                                input_format)
+
+
+def load_image(image_path, mode, cfa='GBRG', black_level=0.0,
+               white_level=1023.0, input_format='auto'):
+    """Load an image file or an .npy/.npz array; returns HWC uint8 (RGB/gray)."""
+    if Path(image_path).suffix.lower() in ('.npy', '.npz'):
+        image = load_image_from_array(image_path, mode, cfa, black_level,
+                                      white_level, input_format)
+    else:
+        read_flag = (cv2.IMREAD_GRAYSCALE
+                     if mode == 'gray_psfenc' else cv2.IMREAD_COLOR)
+        image = cv2.imread(str(image_path), read_flag)
+        if image is None:
+            raise IOError(f'Cannot read input image: {image_path}')
+        if mode != 'gray_psfenc':
+            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    if mode != 'gray_psfenc' and image.ndim == 2:
+        image = np.stack([image] * 3, axis=2)
+    return image
+
+
 def main():
     parser = argparse.ArgumentParser(description='NAFNet-PSF inference')
     parser.add_argument(
         '--mode',
-        choices=['rgb_xy', 'gray_psfenc'],
-        default='rgb_xy',
-        help='Model mode: RGB+XY or grayscale PSF encoder')
-    parser.add_argument('--input', type=str, required=True, help='input image')
+        choices=['base', 'rgb_xy', 'rgb_psfenc', 'gray_psfenc'],
+        default='base',
+        help='Model mode: base RGB, RGB+XY, RGB PSF encoder or gray PSF encoder')
+    parser.add_argument('--input', type=str, default=r"E:\code\PSF-Estimation\test_real\downloads", help='input image')
     parser.add_argument(
-        '--output', type=str, default='output.png', help='output image')
+        '--output', type=str, default='real_result', help='output image')
     parser.add_argument(
         '--model',
         type=str,
-        default=None,
+        default=r'E:\model\experiments-nafnet-NonePE\NAFNet-PSF-DIV2K-width64\models\net_g_latest.pth',
         help='checkpoint path; auto-selects a mode-specific experiment')
     parser.add_argument('--width', type=int, default=64)
     parser.add_argument(
         '--network', choices=['local', 'nafnet'], default='local')
     parser.add_argument('--psf', type=str, default=None, help='one PSF .npz')
     parser.add_argument(
-        '--psf_dir', type=str, default=None, help='directory of PSF .npz files')
+        '--psf_dir', type=str, default='npz_07131', help='directory of PSF .npz files')
     parser.add_argument('--tile_size', type=int, default=None)
+    parser.add_argument(
+        '--cfa',
+        choices=['RGGB', 'GRBG', 'BGGR', 'GBRG'],
+        default='GBRG',
+        help='Bayer CFA pattern of raw arrays (2D integer .npy/.npz)')
+    parser.add_argument(
+        '--black_level', type=float, default=0.0, help='raw black level')
+    parser.add_argument(
+        '--white_level',
+        type=float,
+        default=1023.0,
+        help='raw white level, 2^bit_depth-1 (10-bit = 1023)')
+    parser.add_argument(
+        '--input_format',
+        choices=['auto', 'bayer', 'gray'],
+        default='bayer',
+        help='interpretation of 2D arrays: auto-detect bayer, force bayer, '
+        'or force already-gray')
     parser.add_argument(
         '--device',
         type=str,
@@ -257,12 +404,15 @@ def main():
         parser.error(f'PSF directory does not exist: {args.psf_dir}')
     if args.psf is not None and args.psf_dir is not None:
         parser.error('use either --psf or --psf_dir, not both')
-    if args.mode == 'gray_psfenc' and args.psf is None and args.psf_dir is None:
-        parser.error('gray_psfenc requires --psf_dir or --psf')
+    if args.mode in ('gray_psfenc',
+                     'rgb_psfenc') and args.psf is None and args.psf_dir is None:
+        parser.error(f'{args.mode} requires --psf_dir or --psf')
 
     if args.model is None:
         if args.mode == 'gray_psfenc':
-            exp_name = 'NAFNet-PSF-DIV2K-Gray-xy-psfEnc-width64'
+            exp_name = 'NAFNet-PSF-DIV2K-Gray-psfEnc-width64'
+        elif args.mode == 'rgb_psfenc':
+            exp_name = 'NAFNet-PSF-DIV2K-psfEnc-width64'
         else:
             exp_name = 'NAFNet-PSF-DIV2K-width64'
         exp_dir = Path('experiments') / exp_name / 'models'
@@ -282,15 +432,6 @@ def main():
         device=device,
         network=args.network)
 
-    read_flag = cv2.IMREAD_GRAYSCALE if args.mode == 'gray_psfenc' else cv2.IMREAD_COLOR
-    image = cv2.imread(args.input, read_flag)
-    if image is None:
-        parser.error(f'Cannot read input image: {args.input}')
-    if args.mode == 'rgb_xy':
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-    h_img, w_img = image.shape[:2]
-    print(f'Input image: {w_img}x{h_img}')
-
     fixed_psf = None
     psf_bank = None
     try:
@@ -305,23 +446,60 @@ def main():
     except (FileNotFoundError, ValueError) as exc:
         parser.error(str(exc))
 
-    print(f'Inference (mode={args.mode}, device={device}, '
-          f'tile_size={args.tile_size})...')
-    result = inference_full(
-        net,
-        image,
-        device,
-        mode=args.mode,
-        fixed_psf=fixed_psf,
-        psf_bank=psf_bank,
-        tile_size=args.tile_size)
+    def process_one(input_path, output_path):
+        try:
+            image = load_image(input_path, args.mode, args.cfa,
+                               args.black_level, args.white_level,
+                               args.input_format)
+        except IOError as exc:
+            print(f'  [skip] {input_path}: {exc}')
+            return False
+        h_img, w_img = image.shape[:2]
+        print(f'  [{Path(input_path).name}] {w_img}x{h_img}')
+        result = inference_full(
+            net,
+            image,
+            device,
+            mode=args.mode,
+            fixed_psf=fixed_psf,
+            psf_bank=psf_bank,
+            tile_size=args.tile_size)
+        os.makedirs(os.path.dirname(str(output_path)) or '.', exist_ok=True)
+        if args.mode == 'gray_psfenc':
+            orig = (image if image.ndim == 2 else cv2.cvtColor(
+                image, cv2.COLOR_RGB2GRAY))
+            res = result[:, :, 0]
+            cv2.imwrite(str(output_path), res)
+        else:
+            orig = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+            res = cv2.cvtColor(result, cv2.COLOR_RGB2BGR)
+            cv2.imwrite(str(output_path), res)
+        orig_path = output_path.with_name(output_path.stem + '_orig' +
+                                         output_path.suffix)
+        cv2.imwrite(str(orig_path), orig)
+        print(f'  saved: {output_path}')
+        print(f'  saved: {orig_path} (original)')
+        return True
 
-    os.makedirs(os.path.dirname(args.output) or '.', exist_ok=True)
-    if args.mode == 'gray_psfenc':
-        cv2.imwrite(args.output, result[:, :, 0])
+    input_path = Path(args.input)
+    if input_path.is_dir():
+        exts = {'.png', '.jpg', '.jpeg', '.bmp', '.npz', '.npy'}
+        inputs = sorted(
+            p for p in input_path.iterdir() if p.suffix.lower() in exts)
+        if not inputs:
+            parser.error(f'No images found in {args.input}')
+        output_dir = (Path('output')
+                      if args.output == 'output.png' else Path(args.output))
+        output_dir.mkdir(parents=True, exist_ok=True)
+        ok = 0
+        for p in inputs:
+            if process_one(p, output_dir / (p.stem + '.png')):
+                ok += 1
+        print(f'Done: {ok}/{len(inputs)} images -> {output_dir}')
     else:
-        cv2.imwrite(args.output, cv2.cvtColor(result, cv2.COLOR_RGB2BGR))
-    print(f'Result saved: {args.output}')
+        if not input_path.is_file():
+            parser.error(f'Input image does not exist: {args.input}')
+        process_one(input_path, Path(args.output))
 
 
 if __name__ == '__main__':

@@ -299,9 +299,14 @@ class ImageRestorationModel(BaseModel):
             if 'gt' in visuals:
                 gt_img = tensor2img([visuals['gt']], rgb2bgr=rgb2bgr)
                 del self.gt
-            # lq has 5 channels (RGB + XY), extract RGB only
-            lq_rgb = visuals['lq'][:, :3, :, :]
-            lq_img = tensor2img(lq_rgb, rgb2bgr=rgb2bgr)
+            # Keep only image channels; XY channels are not RGB data.
+            if 'gt' in visuals:
+                image_channels = visuals['gt'].shape[1]
+            else:
+                image_channels = self.opt['network_g'].get('out_channel', 3)
+            lq_img = tensor2img(
+                visuals['lq'][:, :image_channels, :, :],
+                rgb2bgr=rgb2bgr)
 
             # tentative for out of GPU memory
             del self.lq

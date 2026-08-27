@@ -27,6 +27,7 @@ network_g:
   type: NAFNet
   img_channel: 1
   out_channel: 1
+  kernel_channels: 16
   width: 64
   enc_blk_nums: [1, 1, 1, 28]
   middle_blk_num: 1
@@ -34,13 +35,13 @@ network_g:
 
 path:
   # # root: ./
-  pretrain_network_g: E:\model\NAFNet-PSF-DIV2K-Gray-xy-width64\models\net_g_latest.pth
+  pretrain_network_g: E:\model\NAFNet-PSF-DIV2K-Gray-psfEnc-width64\models\net_g_latest.pth
   strict_load_g: false
 
 val:
   save_img: true
-  rgb2bgr: true
-  use_image: true
+  rgb2bgr: false
+  use_image: false
 
   metrics:
     psnr:

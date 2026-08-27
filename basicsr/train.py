@@ -31,7 +31,7 @@ from basicsr.utils.options import dict2str, parse
 def parse_options(is_train=True):
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        '-opt', type=str, default=r"options\test\DIV2K\NAFNet-psf-xy-width64.yml", help='Path to option YAML file.')
+        '-opt', type=str, default=r"options\test\DIV2K\NAFNet-psf-test - gray.yml", help='Path to option YAML file.')
     parser.add_argument(
         '--launcher',
         choices=['none', 'pytorch', 'slurm'],
