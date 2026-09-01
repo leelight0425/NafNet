@@ -1,4 +1,5 @@
 import cv2
+import os
 import numpy as np
 import random
 import torch
@@ -6,6 +7,13 @@ from pathlib import Path
 from scipy.ndimage import convolve
 
 from basicsr.utils import img2tensor
+
+try:
+    from sensor_config import SENSOR_W, SENSOR_H
+except ImportError:  # fallback if repo root is not on sys.path
+    SENSOR_W, SENSOR_H = 4080, 3060
+
+from basicsr.data.noise_utils import apply_noise, sample_noise_params
 
 
 class DIV2KPSFDataset:
@@ -56,9 +64,9 @@ class DIV2KPSFDataset:
 
         self.psf_centers = np.array(centers, dtype=np.float32)  # (N, 2)
 
-        # Fixed sensor dimensions
-        self.sensor_w = 4080
-        self.sensor_h = 3060
+        # Fixed sensor dimensions (shared with inference via sensor_config)
+        self.sensor_w = opt.get('sensor_w', SENSOR_W)
+        self.sensor_h = opt.get('sensor_h', SENSOR_H)
 
         # ---- Edge PSF filter (for validation) ----
         self.psf_edge_threshold = opt.get('psf_edge_threshold', 0)
@@ -73,8 +81,9 @@ class DIV2KPSFDataset:
                 < self.psf_edge_threshold
             )
             self.psf_edge_pool = np.where(edge_mask)[0].tolist()
-            print(f'  [DIV2KPSFDataset] Edge PSF pool: {len(self.psf_edge_pool)} / '
-                  f'{len(self.psf_centers)} (threshold={self.psf_edge_threshold})')
+            if int(os.environ.get('RANK', '0')) == 0:
+                print(f'  [DIV2KPSFDataset] Edge PSF pool: {len(self.psf_edge_pool)} / '
+                      f'{len(self.psf_centers)} (threshold={self.psf_edge_threshold})')
         else:
             self.psf_edge_pool = None
 
@@ -85,9 +94,10 @@ class DIV2KPSFDataset:
         self.use_xy = opt.get('use_xy', True)
 
         xy_info = '5ch (RGB+XY)' if self.use_xy else '3ch (RGB)'
-        print(f'  [DIV2KPSFDataset] {len(self.gt_paths)} images | {len(self.psf_kernels)} PSF kernels | '
-              f'phase={self.phase} | gt_size={self.gt_size} | '
-              f'sensor={self.sensor_w}x{self.sensor_h} | lq={xy_info}')
+        if int(os.environ.get('RANK', '0')) == 0:
+            print(f'  [DIV2KPSFDataset] {len(self.gt_paths)} images | {len(self.psf_kernels)} PSF kernels | '
+                  f'phase={self.phase} | gt_size={self.gt_size} | '
+                  f'sensor={self.sensor_w}x{self.sensor_h} | lq={xy_info}')
 
     def __len__(self):
         return len(self.gt_paths)
@@ -233,6 +243,9 @@ class DIV2KPSFDataset:
         psf = self.psf_kernels[psf_idx]
         img_lq = self._psf_convolve_rgb(img_gt, psf)
         img_lq = np.clip(img_lq, 0.0, 1.0)
+
+        # ---- 5.5 Sensor noise (Poisson-Gaussian), sampled per patch ----
+        img_lq = apply_noise(img_lq, sample_noise_params(self.opt))
 
         # ---- 6. XY channel handling ----
         if self.use_xy:

@@ -26,6 +26,7 @@ Examples:
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -34,9 +35,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from basicsr.models.archs.NAFNet_arch import NAFNet, NAFNetLocal
-
-SENSOR_W = 4080
-SENSOR_H = 3060
+from sensor_config import SENSOR_W, SENSOR_H
 
 
 def make_xy_grid(h, w, top, left, img_h, img_w):
@@ -245,6 +244,19 @@ CFA_TO_CV2 = {
 }
 
 
+def wb_gain_grid(cfa, gains):
+    """Per-CFA-position 2x2 gain mask from RGGB-order gains (R, G1, G2, B)."""
+    g_r, g_g1, g_g2, g_b = gains
+    g_g = (g_g1 + g_g2) / 2.0
+    if cfa == 'RGGB':
+        return np.array([[g_r, g_g], [g_g, g_b]], dtype=np.float32)
+    if cfa == 'GBRG':
+        return np.array([[g_g, g_b], [g_r, g_g]], dtype=np.float32)
+    if cfa == 'GRBG':
+        return np.array([[g_g, g_r], [g_b, g_g]], dtype=np.float32)
+    return np.array([[g_b, g_g], [g_g, g_r]], dtype=np.float32)  # BGGR
+
+
 def _looks_like_bayer(arr):
     """Heuristic: a Bayer CFA has strong checkerboard structure, so the
     correlation between adjacent pixels (shift-1) is much lower than the
@@ -258,11 +270,12 @@ def _looks_like_bayer(arr):
 
 
 def _normalize_raw_array(arr, mode, cfa, black_level, white_level,
-                         input_format='auto'):
+                         input_format='auto', wb_gains=None):
     """Convert an array loaded from .npy/.npz into an HWC uint8 image.
 
-    - 2D integer array -> bayer raw: black/white normalization then demosaic
-      to RGB (CFA pattern configurable via `cfa`).
+    - 2D integer array -> bayer raw: black/white normalization, optional
+      white balance (RGGB-order gains), then demosaic to RGB (CFA pattern
+      configurable via `cfa`).
     - 2D float array  -> bayer if `input_format=bayer` or auto-detected
       (checkerboard structure), otherwise treated as a gray image in [0, 1].
     - 3D array        -> RGB(A)/single-channel image, float [0,1] or integer.
@@ -282,6 +295,13 @@ def _normalize_raw_array(arr, mode, cfa, black_level, white_level,
                     raw = (raw - black_level) / max(
                         white_level - black_level, 1e-6)
             raw = np.clip(raw, 0.0, 1.0)
+            if wb_gains is not None:
+                mask = wb_gain_grid(cfa, wb_gains)
+                h, w = raw.shape
+                raw = raw * np.tile(mask,
+                                    (h // 2 + 1, w // 2 + 1))[:h, :w]
+                raw = np.clip(raw, 0.0, 1.0)
+                print(f'  white balance applied: {wb_gains}')
             bayer = (raw * 255.0).round().astype(np.uint8)
             if bayer.shape[0] % 2 or bayer.shape[1] % 2:
                 raise IOError(
@@ -318,7 +338,7 @@ def _normalize_raw_array(arr, mode, cfa, black_level, white_level,
 
 
 def load_image_from_array(array_path, mode, cfa, black_level, white_level,
-                          input_format='auto'):
+                          input_format='auto', wb_gains=None):
     """Load a .npy/.npz array and convert it to an HWC uint8 image."""
     loader = np.load(str(array_path), allow_pickle=False)
     if isinstance(loader, np.lib.npyio.NpzFile):
@@ -330,15 +350,15 @@ def load_image_from_array(array_path, mode, cfa, black_level, white_level,
     else:
         arr = loader
     return _normalize_raw_array(arr, mode, cfa, black_level, white_level,
-                                input_format)
+                                input_format, wb_gains)
 
 
 def load_image(image_path, mode, cfa='GBRG', black_level=0.0,
-               white_level=1023.0, input_format='auto'):
+               white_level=1023.0, input_format='auto', wb_gains=None):
     """Load an image file or an .npy/.npz array; returns HWC uint8 (RGB/gray)."""
     if Path(image_path).suffix.lower() in ('.npy', '.npz'):
         image = load_image_from_array(image_path, mode, cfa, black_level,
-                                      white_level, input_format)
+                                      white_level, input_format, wb_gains)
     else:
         read_flag = (cv2.IMREAD_GRAYSCALE
                      if mode == 'gray_psfenc' else cv2.IMREAD_COLOR)
@@ -352,20 +372,26 @@ def load_image(image_path, mode, cfa='GBRG', black_level=0.0,
     return image
 
 
+def _sync_device(device):
+    """Block until all GPU work is finished so wall-clock timings are exact."""
+    if device.type == 'cuda':
+        torch.cuda.synchronize(device)
+
+
 def main():
     parser = argparse.ArgumentParser(description='NAFNet-PSF inference')
     parser.add_argument(
         '--mode',
         choices=['base', 'rgb_xy', 'rgb_psfenc', 'gray_psfenc'],
-        default='base',
+        default='rgb_xy',
         help='Model mode: base RGB, RGB+XY, RGB PSF encoder or gray PSF encoder')
-    parser.add_argument('--input', type=str, default=r"E:\code\PSF-Estimation\test_real\downloads", help='input image')
+    parser.add_argument('--input', type=str, default=r"image", help='input image')
     parser.add_argument(
         '--output', type=str, default='real_result', help='output image')
     parser.add_argument(
         '--model',
         type=str,
-        default=r'E:\model\experiments-nafnet-NonePE\NAFNet-PSF-DIV2K-width64\models\net_g_latest.pth',
+        default=r'E:\model\expriment-nafnet-PE\NAFNet-PSF-DIV2K-width64-PE\models\net_g_latest.pth',
         help='checkpoint path; auto-selects a mode-specific experiment')
     parser.add_argument('--width', type=int, default=64)
     parser.add_argument(
@@ -389,14 +415,27 @@ def main():
     parser.add_argument(
         '--input_format',
         choices=['auto', 'bayer', 'gray'],
-        default='bayer',
+        default='auto',
         help='interpretation of 2D arrays: auto-detect bayer, force bayer, '
         'or force already-gray')
+    parser.add_argument(
+        '--wb_gains',
+        type=str,
+        default='1.5410156250,1.0000000000,1.0000000000,2.0751953125',
+        help='RGGB white-balance gains (R,G1,G2,B), comma-separated; '
+        'applied to bayer raw before demosaic. Use 1,1,1,1 to disable')
     parser.add_argument(
         '--device',
         type=str,
         default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args()
+
+    try:
+        wb_gains = tuple(float(x) for x in args.wb_gains.split(','))
+        if len(wb_gains) != 4:
+            raise ValueError
+    except ValueError:
+        parser.error('--wb_gains must be 4 comma-separated floats (R,G1,G2,B)')
 
     if args.psf is not None and not Path(args.psf).is_file():
         parser.error(f'PSF file does not exist: {args.psf}')
@@ -450,12 +489,13 @@ def main():
         try:
             image = load_image(input_path, args.mode, args.cfa,
                                args.black_level, args.white_level,
-                               args.input_format)
+                               args.input_format, wb_gains)
         except IOError as exc:
             print(f'  [skip] {input_path}: {exc}')
-            return False
+            return None
         h_img, w_img = image.shape[:2]
         print(f'  [{Path(input_path).name}] {w_img}x{h_img}')
+        start = time.perf_counter()
         result = inference_full(
             net,
             image,
@@ -464,6 +504,8 @@ def main():
             fixed_psf=fixed_psf,
             psf_bank=psf_bank,
             tile_size=args.tile_size)
+        _sync_device(device)
+        elapsed = time.perf_counter() - start
         os.makedirs(os.path.dirname(str(output_path)) or '.', exist_ok=True)
         if args.mode == 'gray_psfenc':
             orig = (image if image.ndim == 2 else cv2.cvtColor(
@@ -475,11 +517,12 @@ def main():
             res = cv2.cvtColor(result, cv2.COLOR_RGB2BGR)
             cv2.imwrite(str(output_path), res)
         orig_path = output_path.with_name(output_path.stem + '_orig' +
-                                         output_path.suffix)
+                                          output_path.suffix)
         cv2.imwrite(str(orig_path), orig)
+        print(f'  Inference time: {elapsed:.2f} s')
         print(f'  saved: {output_path}')
         print(f'  saved: {orig_path} (original)')
-        return True
+        return elapsed
 
     input_path = Path(args.input)
     if input_path.is_dir():
@@ -488,14 +531,18 @@ def main():
             p for p in input_path.iterdir() if p.suffix.lower() in exts)
         if not inputs:
             parser.error(f'No images found in {args.input}')
-        output_dir = (Path('output')
-                      if args.output == 'output.png' else Path(args.output))
+        output_dir = Path(args.output) / args.mode
         output_dir.mkdir(parents=True, exist_ok=True)
         ok = 0
+        timings = []
         for p in inputs:
-            if process_one(p, output_dir / (p.stem + '.png')):
+            elapsed = process_one(p, output_dir / (p.stem + '.png'))
+            if elapsed is not None:
                 ok += 1
-        print(f'Done: {ok}/{len(inputs)} images -> {output_dir}')
+                timings.append(elapsed)
+        total = sum(timings)
+        print(f'Done: {ok}/{len(inputs)} images -> {output_dir} | '
+              f'total {total:.2f} s | avg {total / max(len(timings), 1):.2f} s')
     else:
         if not input_path.is_file():
             parser.error(f'Input image does not exist: {args.input}')

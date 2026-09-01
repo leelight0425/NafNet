@@ -48,14 +48,16 @@ def parse_options(is_train=True):
     # distributed settings
     if args.launcher == 'none':
         opt['dist'] = False
-        print('Disable distributed.', flush=True)
+        if get_dist_info()[0] == 0:
+            print('Disable distributed.', flush=True)
     else:
         opt['dist'] = True
         if args.launcher == 'slurm' and 'dist_params' in opt:
             init_dist(args.launcher, **opt['dist_params'])
         else:
             init_dist(args.launcher)
-            print('init dist .. ', args.launcher)
+            if get_dist_info()[0] == 0:
+                print('init dist .. ', args.launcher)
 
     opt['rank'], opt['world_size'] = get_dist_info()
 
@@ -163,7 +165,7 @@ def main():
         states = []
 
     resume_state = None
-    if len(states) > 0:
+    if len(states) > 0 and opt['rank'] == 0:
         print('!!!!!! resume state .. ', states, state_folder_path)
         max_state_file = '{}.state'.format(max([int(x[0:-6]) for x in states]))
         resume_state = os.path.join(state_folder_path, max_state_file)
@@ -179,7 +181,8 @@ def main():
 
     # mkdir for experiments and logger
     if resume_state is None:
-        make_exp_dirs(opt)
+        if opt['rank'] == 0:
+            make_exp_dirs(opt)
         if opt['logger'].get('use_tb_logger') and 'debug' not in opt[
                 'name'] and opt['rank'] == 0:
             mkdir_and_rename(osp.join(opt['path']['root'], 'tb_logger', opt['name']))

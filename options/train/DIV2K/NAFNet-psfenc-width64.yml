@@ -28,12 +28,17 @@ datasets:
     # use_fourier: true         # 傅里叶位置编码 (NeRF-style)
     # fourier_freqs: 4          #   频段数 L, PE=4×L ch, LQ=3+4L ch
 
-    # data loader
+        # data loader
     use_shuffle: true
     num_worker_per_gpu: 4
     batch_size_per_gpu: 4
     dataset_enlarge_ratio: 1
     prefetch_mode: ~
+
+    # sensor noise simulation (Poisson-Gaussian), sampled per patch
+    noise_type: poisson_gaussian
+    noise_alpha: [0.001, 0.01]      # shot-noise scale range
+    noise_beta: [1.0e-5, 1.0e-4]    # read-noise variance range
 
   val:
     name: DIV2K-PSF-val
@@ -47,6 +52,9 @@ datasets:
     use_rot: false
     use_xy: false
     phase: val
+    noise_type: poisson_gaussian
+    noise_alpha: [0.001, 0.01]
+    noise_beta: [1.0e-5, 1.0e-4]
 
 
 network_g:

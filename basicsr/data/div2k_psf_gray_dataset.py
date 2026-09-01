@@ -19,6 +19,7 @@ degradation, so the returned kernel, the XY channels and the blur actually
 applied always describe the same sensor position.
 """
 
+import os
 import random
 from pathlib import Path
 
@@ -28,6 +29,13 @@ import torch
 from scipy.ndimage import convolve
 from torch.utils import data as data
 from torchvision.transforms.functional import normalize
+
+try:
+    from sensor_config import SENSOR_W, SENSOR_H
+except ImportError:  # fallback if repo root is not on sys.path
+    SENSOR_W, SENSOR_H = 4080, 3060
+
+from basicsr.data.noise_utils import apply_noise, sample_noise_params
 
 from basicsr.data.data_util import paths_from_lmdb
 from basicsr.utils import FileClient, imfrombytes, img2tensor
@@ -99,9 +107,9 @@ class DIV2KPSFGrayDataset(data.Dataset):
             centers.append((int(data_npz['cx']), int(data_npz['cy'])))
         self.psf_centers = np.array(centers, dtype=np.float32)
 
-        # ---- Sensor dimensions ----
-        self.sensor_w = 4080
-        self.sensor_h = 3060
+        # ---- Sensor dimensions (shared with inference via sensor_config) ----
+        self.sensor_w = opt.get('sensor_w', SENSOR_W)
+        self.sensor_h = opt.get('sensor_h', SENSOR_H)
 
         # ---- Edge PSF filter (for validation) ----
         self.psf_edge_threshold = opt.get('psf_edge_threshold', 0)
@@ -116,8 +124,9 @@ class DIV2KPSFGrayDataset(data.Dataset):
                 < self.psf_edge_threshold
             )
             self.psf_edge_pool = np.where(edge_mask)[0].tolist()
-            print(f'  [DIV2KPSFGrayDataset] Edge PSF pool: {len(self.psf_edge_pool)} / '
-                  f'{len(self.psf_centers)} (threshold={self.psf_edge_threshold})')
+            if int(os.environ.get('RANK', '0')) == 0:
+                print(f'  [DIV2KPSFGrayDataset] Edge PSF pool: {len(self.psf_edge_pool)} / '
+                      f'{len(self.psf_centers)} (threshold={self.psf_edge_threshold})')
         else:
             self.psf_edge_pool = None
 
@@ -129,9 +138,10 @@ class DIV2KPSFGrayDataset(data.Dataset):
 
         xy_info = ' (XY)' if self.use_xy else ''
         n_paths = len(self.paths) if hasattr(self, 'paths') else len(self.gt_paths)
-        print(f'  [DIV2KPSFGrayDataset] {n_paths} images | {len(self.psf_kernels)} PSF kernels | '
-              f'phase={self.phase} | gt_size={self.gt_size} | '
-              f'sensor={self.sensor_w}x{self.sensor_h} | grayscale{xy_info}')
+        if int(os.environ.get('RANK', '0')) == 0:
+            print(f'  [DIV2KPSFGrayDataset] {n_paths} images | {len(self.psf_kernels)} PSF kernels | '
+                  f'phase={self.phase} | gt_size={self.gt_size} | '
+                  f'sensor={self.sensor_w}x{self.sensor_h} | grayscale{xy_info}')
 
     def __len__(self):
         if hasattr(self, 'paths'):
@@ -295,6 +305,9 @@ class DIV2KPSFGrayDataset(data.Dataset):
         psf = self.psf_kernels[psf_idx]  # (H, W, 1)
         img_lq = self._psf_convolve_gray(img_gt_crop, psf)
         img_lq = np.clip(img_lq, 0.0, 1.0)
+
+        # ---- 5.5 Sensor noise (Poisson-Gaussian), sampled per patch ----
+        img_lq = apply_noise(img_lq, sample_noise_params(self.opt))
 
         # ---- 6. XY channel handling ----
         if self.use_xy:
