@@ -16,4 +16,5 @@ site-packages/
 *.nqz
 .eggs/
 *.npz
+*.zip
 real_result/

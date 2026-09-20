@@ -38,12 +38,39 @@ def parse_options(is_train=True):
         default='none',
         help='job launcher')
     parser.add_argument('--local_rank', type=int, default=0)
+    parser.add_argument(
+        '--gpu_ids',
+        type=str,
+        default=None,
+        help='Comma-separated CUDA device ids, e.g. "0" or "0,2" '
+        '(overrides YAML gpu_ids). Rank r -> the r-th selected GPU; '
+        'with --launcher pytorch keep --nproc_per_node == number of ids.')
 
     parser.add_argument('--input_path', type=str, required=False, help='The path to the input image. For single image inference only.')
     parser.add_argument('--output_path', type=str, required=False, help='The path to the output image. For single image inference only.')
 
     args = parser.parse_args()
     opt = parse(args.opt, is_train=is_train)
+
+    # ---- GPU / rank selection ----
+    # Restrict visible CUDA devices BEFORE any CUDA call (init_dist reads
+    # torch.cuda.device_count() to map ranks onto GPUs). Accepts a CLI
+    # string ("0" / "0,2") or a YAML `gpu_ids` int / list.
+    gpu_sel = args.gpu_ids if args.gpu_ids else opt.get('gpu_ids')
+    if gpu_sel is not None:
+        if isinstance(gpu_sel, (list, tuple)):
+            ids = [int(g) for g in gpu_sel]
+        else:
+            ids = [int(g) for g in str(gpu_sel).replace(' ', '').split(',')
+                   if g != '']
+        if not ids:
+            raise ValueError('gpu_ids resolved to an empty list')
+        os.environ['CUDA_VISIBLE_DEVICES'] = ','.join(str(g) for g in ids)
+        opt['_gpu_ids'] = ids
+        # keep DataParallel / batch / worker semantics aligned with the
+        # real visible device count (dist mode ignores num_gpu anyway)
+        if opt.get('num_gpu', 1) != len(ids):
+            opt['num_gpu'] = len(ids)
 
     # distributed settings
     if args.launcher == 'none':
@@ -60,6 +87,10 @@ def parse_options(is_train=True):
                 print('init dist .. ', args.launcher)
 
     opt['rank'], opt['world_size'] = get_dist_info()
+    if opt.get('_gpu_ids') is not None and opt['rank'] == 0:
+        print(f'[gpu_ids] CUDA_VISIBLE_DEVICES='
+              f"{os.environ['CUDA_VISIBLE_DEVICES']} "
+              f"(rank r -> visible GPU r)", flush=True)
 
     # random seed
     seed = opt.get('manual_seed')

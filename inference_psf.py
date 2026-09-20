@@ -378,20 +378,23 @@ def _sync_device(device):
         torch.cuda.synchronize(device)
 
 
+MODES = ('base', 'rgb_xy', 'rgb_psfenc', 'gray_psfenc')
+
+
 def main():
     parser = argparse.ArgumentParser(description='NAFNet-PSF inference')
     parser.add_argument(
         '--mode',
-        choices=['base', 'rgb_xy', 'rgb_psfenc', 'gray_psfenc'],
-        default='rgb_xy',
-        help='Model mode: base RGB, RGB+XY, RGB PSF encoder or gray PSF encoder')
-    parser.add_argument('--input', type=str, default=r"image", help='input image')
+        default='base',
+        help='Model mode: ' + ', '.join(MODES) +
+        ' (hyphen forms rgb-xy / rgb-psfenc / gray-psfenc also accepted)')
+    parser.add_argument('--input', type=str, default=r"E:\code\NAFNet\lanscape", help='input image')
     parser.add_argument(
         '--output', type=str, default='real_result', help='output image')
     parser.add_argument(
         '--model',
         type=str,
-        default=r'E:\model\expriment-nafnet-PE\NAFNet-PSF-DIV2K-width64-PE\models\net_g_latest.pth',
+        default=r'E:\model\NAFNet-PSF-DIV2K-width64-noise\models\net_g_190000.pth',
         help='checkpoint path; auto-selects a mode-specific experiment')
     parser.add_argument('--width', type=int, default=64)
     parser.add_argument(
@@ -415,13 +418,13 @@ def main():
     parser.add_argument(
         '--input_format',
         choices=['auto', 'bayer', 'gray'],
-        default='auto',
+        default='bayer',
         help='interpretation of 2D arrays: auto-detect bayer, force bayer, '
         'or force already-gray')
     parser.add_argument(
         '--wb_gains',
         type=str,
-        default='1.5410156250,1.0000000000,1.0000000000,2.0751953125',
+        default='18,10,10,16',
         help='RGGB white-balance gains (R,G1,G2,B), comma-separated; '
         'applied to bayer raw before demosaic. Use 1,1,1,1 to disable')
     parser.add_argument(
@@ -429,6 +432,12 @@ def main():
         type=str,
         default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args()
+
+    args.mode = args.mode.replace('-', '_')
+    if args.mode not in MODES:
+        parser.error(
+            f'Invalid mode: {args.mode} (expected ' + ', '.join(MODES) +
+            '; hyphen forms are accepted)')
 
     try:
         wb_gains = tuple(float(x) for x in args.wb_gains.split(','))
