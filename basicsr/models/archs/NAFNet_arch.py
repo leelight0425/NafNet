@@ -18,6 +18,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from basicsr.models.archs.arch_util import LayerNorm2d
 from basicsr.models.archs.local_arch import Local_Base
+from basicsr.models.archs.psf_condition import PSFCondition
 
 class SimpleGate(nn.Module):
     def forward(self, x):
@@ -139,9 +140,19 @@ class NAFNet(nn.Module):
 
     def __init__(self, img_channel=3, width=16, middle_blk_num=1,
                  enc_blk_nums=[], dec_blk_nums=[],
-                 out_channel=None, kernel_channels=0):
+                 out_channel=None, kernel_channels=0, psf_condition=None):
         super().__init__()
 
+        self.condition = None
+        if psf_condition is not None:
+            if kernel_channels or img_channel != 3 or out_channel not in (None, 3):
+                raise ValueError('psf_condition uses RGB input/output and replaces kernel_channels')
+            widths = {f'enc{i+1}': width * 2**i for i in range(len(enc_blk_nums))}
+            widths['middle'] = width * 2**len(enc_blk_nums)
+            widths.update({f'dec{i+1}': width * 2**i for i in range(len(dec_blk_nums))})
+            self.condition = PSFCondition(PSFKernelEncoder, widths, **psf_condition)
+            img_channel = self.condition.image_channels + self.condition.concat_channels
+            out_channel = 3
         if out_channel is None:
             out_channel = img_channel
         self.out_channel = out_channel
@@ -198,9 +209,13 @@ class NAFNet(nn.Module):
 
         self.padder_size = 2 ** len(self.encoders)
 
-    def forward(self, inp, kernel=None):
+    def forward(self, inp, kernel=None, position=None):
         B, C, H, W = inp.shape
+        if self.condition is not None:
+            inp, z = self.condition.prepare(inp, kernel, position)
         inp = self.check_image_size(inp)
+        if self.condition is not None:
+            inp = self.condition.concatenate(inp, z)
 
         # Encode PSF kernel and concatenate
         if self.kernel_channels > 0 and kernel is not None:
@@ -212,17 +227,24 @@ class NAFNet(nn.Module):
 
         encs = []
 
-        for encoder, down in zip(self.encoders, self.downs):
+        for i, (encoder, down) in enumerate(zip(self.encoders, self.downs), 1):
             x = encoder(x)
+            if self.condition is not None:
+                x = self.condition.modulate(f'enc{i}', x, z)
             encs.append(x)
             x = down(x)
 
         x = self.middle_blks(x)
+        if self.condition is not None:
+            x = self.condition.modulate('middle', x, z)
 
-        for decoder, up, enc_skip in zip(self.decoders, self.ups, encs[::-1]):
+        stages = zip(self.decoders, self.ups, reversed(encs))
+        for i, (decoder, up, enc_skip) in enumerate(stages):
             x = up(x)
             x = x + enc_skip
             x = decoder(x)
+            if self.condition is not None:
+                x = self.condition.modulate(f'dec{len(encs) - i}', x, z)
 
         x = self.ending(x)
         x = x + inp[:, :self.out_channel, :, :]
@@ -246,12 +268,19 @@ class NAFNetLocal(Local_Base, NAFNet):
             train_size = (1, total_ch, 256, 256)
         NAFNet.__init__(self, *args, **kwargs)
 
+        forward_kwargs = {}
+        if self.condition is not None:
+            channels = 5 if self.condition.needs_xy else 3
+            train_size = (train_size[0], channels, *train_size[-2:])
+            if self.condition.enabled:
+                forward_kwargs['kernel'] = torch.ones(train_size[0], 3, 31, 31)
         N, C, H, W = train_size
         base_size = (int(H * 1.5), int(W * 1.5))
 
         self.eval()
         with torch.no_grad():
-            self.convert(base_size=base_size, train_size=train_size, fast_imp=fast_imp)
+            self.convert(base_size=base_size, train_size=train_size,
+                         fast_imp=fast_imp, forward_kwargs=forward_kwargs)
 
 
 if __name__ == '__main__':

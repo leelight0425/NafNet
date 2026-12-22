@@ -1,0 +1,213 @@
+# R5_noise_weighted / 噪声方差加权
+# 从项目根目录启动。所有退化使用测得的 RGB PSF 和线性 RGB。
+name: NAFNet_PSF_R5_noise_weighted_test
+model_type: ImageRestorationModel
+scale: 1
+num_gpu: 1
+manual_seed: 42
+datasets:
+  test:
+    name: DIV2K_noise0_mismatch0
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0
+      shot_scale: 0
+      input_shift_std: 0
+      input_log_scale_std: 0
+  test_n0_k1:
+    name: DIV2K_noise0_mismatch1
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0
+      shot_scale: 0
+      input_shift_std: 0.25
+      input_log_scale_std: 0.05
+  test_n0_k2:
+    name: DIV2K_noise0_mismatch2
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0
+      shot_scale: 0
+      input_shift_std: 0.5
+      input_log_scale_std: 0.1
+  test_n1_k0:
+    name: DIV2K_noise1_mismatch0
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0.02
+      shot_scale: 0
+      input_shift_std: 0
+      input_log_scale_std: 0
+  test_n1_k1:
+    name: DIV2K_noise1_mismatch1
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0.02
+      shot_scale: 0
+      input_shift_std: 0.25
+      input_log_scale_std: 0.05
+  test_n1_k2:
+    name: DIV2K_noise1_mismatch2
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0.02
+      shot_scale: 0
+      input_shift_std: 0.5
+      input_log_scale_std: 0.1
+  test_n2_k0:
+    name: DIV2K_noise2_mismatch0
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0.05
+      shot_scale: 0
+      input_shift_std: 0
+      input_log_scale_std: 0
+  test_n2_k1:
+    name: DIV2K_noise2_mismatch1
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0.05
+      shot_scale: 0
+      input_shift_std: 0.25
+      input_log_scale_std: 0.05
+  test_n2_k2:
+    name: DIV2K_noise2_mismatch2
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    psf_degradation:
+      noise_std: 0.05
+      shot_scale: 0
+      input_shift_std: 0.5
+      input_log_scale_std: 0.1
+network_g:
+  type: NAFNet
+  img_channel: 3
+  out_channel: 3
+  width: 64
+  enc_blk_nums:
+  - 1
+  - 1
+  - 1
+  - 28
+  middle_blk_num: 1
+  dec_blk_nums:
+  - 1
+  - 1
+  - 1
+  - 1
+  psf_condition:
+    enabled: true
+    encoding: rgb
+    use_shift: true
+    shift_scale: 1.0
+    recenter: false
+    use_xy: true
+    use_position: true
+    feat_dim: 16
+    injection: film
+    film_stages:
+    - enc1
+    - enc2
+    - enc3
+    - enc4
+    - middle
+path:
+  pretrain_network_g: ./experiments/NAFNet_PSF_R5_noise_weighted/models/net_g_latest.pth
+  strict_load_g: true
+  resume_state: null
+val:
+  save_img: true
+  rgb2bgr: true
+  use_image: true
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+    ssim:
+      type: calculate_ssim
+      crop_border: 0
+      test_y_channel: false
+dist_params:
+  backend: nccl
+  port: 29500

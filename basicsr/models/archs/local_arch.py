@@ -77,6 +77,9 @@ class AvgPool2d(nn.Module):
 
 def replace_layers(model, base_size, train_size, fast_imp, **kwargs):
     for n, m in model.named_children():
+        # A PSF is a complete optical kernel, independent of the image tile size.
+        if n in ('condition', 'psf_encoder'):
+            continue
         if len(list(m.children())) > 0:
             ## compound module, go inside it
             replace_layers(m, base_size, train_size, fast_imp, **kwargs)
@@ -97,8 +100,8 @@ ref.
 }
 '''
 class Local_Base():
-    def convert(self, *args, train_size, **kwargs):
+    def convert(self, *args, train_size, forward_kwargs=None, **kwargs):
         replace_layers(self, *args, train_size=train_size, **kwargs)
         imgs = torch.rand(train_size)
         with torch.no_grad():
-            self.forward(imgs)
+            self.forward(imgs, **(forward_kwargs or {}))

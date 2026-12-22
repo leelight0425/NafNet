@@ -44,11 +44,18 @@ def parse(opt_path, is_train=True):
     Returns:
         (dict): Options.
     """
-    with open(opt_path, mode='r') as f:
+    with open(opt_path, mode='r', encoding='utf-8-sig') as f:
         Loader, _ = ordered_yaml()
         opt = yaml.load(f, Loader=Loader)
 
     opt['is_train'] = is_train
+    condition = opt.get('network_g', {}).get('psf_condition')
+    if condition is not None:
+        # Position-only conditioning also needs coordinates after progressive crops.
+        needs_xy = condition.get('use_xy', True) or (
+            condition.get('enabled', True) and condition.get('use_position', False))
+        for dataset in opt.get('datasets', {}).values():
+            dataset['use_xy'] = needs_xy
 
     # datasets
     if 'datasets' in opt:

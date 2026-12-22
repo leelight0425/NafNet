@@ -1,6 +1,9 @@
 """Single-image inference for the NAFNet PSF variants.
 
 Examples:
+    # PSF ablations, using the checkpoint and optical bank from the test YAML
+    python inference_psf.py --opt options/test/DIV2K/PSF_Ablation/G_rgb_shift_film.yml --input blurry.png --output deblur.png
+
     # Base RGB model (no XY, no PSF encoder)
     python inference_psf.py --mode base --input blurry.png \
         --output deblur.png --model checkpoint.pth
@@ -24,6 +27,7 @@ Examples:
 """
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -36,6 +40,9 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from basicsr.models.archs.NAFNet_arch import NAFNet, NAFNetLocal
 from sensor_config import SENSOR_W, SENSOR_H
+from basicsr.models.archs import define_network
+from basicsr.utils.options import parse
+from basicsr.utils.psf_ops import linear_to_srgb, srgb_to_linear
 
 
 def make_xy_grid(h, w, top, left, img_h, img_w):
@@ -88,10 +95,10 @@ def load_psf_bank(psf_dir, mode):
     return [make_psf_entry(path, mode) for path in npz_files]
 
 
-def select_psf(psf_bank, top, left, img_h, img_w):
+def select_psf(psf_bank, top, left, img_h, img_w, sensor_size=(SENSOR_W, SENSOR_H)):
     """Select the PSF nearest to a tile's top-left sensor position."""
-    sensor_x = left / max(img_w - 1, 1) * (SENSOR_W - 1)
-    sensor_y = top / max(img_h - 1, 1) * (SENSOR_H - 1)
+    sensor_x = left / max(img_w - 1, 1) * (sensor_size[0] - 1)
+    sensor_y = top / max(img_h - 1, 1) * (sensor_size[1] - 1)
     distances = [
         (entry['cx'] - sensor_x)**2 + (entry['cy'] - sensor_y)**2
         for entry in psf_bank
@@ -103,26 +110,29 @@ def load_model(model_path,
                mode,
                width=64,
                device='cpu',
-               network='local'):
+               network='local', network_opt=None):
     """Load a checkpoint with architecture settings matching the mode."""
-    if mode == 'gray_psfenc':
-        img_channel, out_channel, kernel_channels = 1, 1, 16
-    elif mode == 'rgb_psfenc':
-        img_channel, out_channel, kernel_channels = 3, 3, 16
-    elif mode == 'base':
-        img_channel, out_channel, kernel_channels = 3, 3, 0
-    else:  # rgb_xy
-        img_channel, out_channel, kernel_channels = 5, 3, 0
+    if network_opt is not None:
+        net = define_network(dict(network_opt))
+    else:
+        if mode == 'gray_psfenc':
+            img_channel, out_channel, kernel_channels = 1, 1, 16
+        elif mode == 'rgb_psfenc':
+            img_channel, out_channel, kernel_channels = 3, 3, 16
+        elif mode == 'base':
+            img_channel, out_channel, kernel_channels = 3, 3, 0
+        else:  # rgb_xy
+            img_channel, out_channel, kernel_channels = 5, 3, 0
 
-    net_cls = NAFNetLocal if network == 'local' else NAFNet
-    net = net_cls(
-        img_channel=img_channel,
-        out_channel=out_channel,
-        kernel_channels=kernel_channels,
-        width=width,
-        enc_blk_nums=[1, 1, 1, 28],
-        middle_blk_num=1,
-        dec_blk_nums=[1, 1, 1, 1])
+        net_cls = NAFNetLocal if network == 'local' else NAFNet
+        net = net_cls(
+            img_channel=img_channel,
+            out_channel=out_channel,
+            kernel_channels=kernel_channels,
+            width=width,
+            enc_blk_nums=[1, 1, 1, 28],
+            middle_blk_num=1,
+            dec_blk_nums=[1, 1, 1, 1])
 
     try:
         checkpoint = torch.load(
@@ -149,6 +159,13 @@ def load_model(model_path,
     return net
 
 
+def _prediction_to_uint8(prediction, linear_rgb):
+    prediction = np.clip(prediction, 0, 1)
+    if linear_rgb:
+        prediction = linear_to_srgb(prediction)
+    return (prediction * 255).round().astype(np.uint8)
+
+
 def process_tile(net,
                  tile,
                  top,
@@ -157,13 +174,20 @@ def process_tile(net,
                  img_w,
                  device,
                  mode,
-                 kernel=None):
-    """Run one tile and return an HWC uint8 prediction."""
+                 kernel=None, linear_rgb=False, input_domain="srgb",
+                 *, as_float=False, core_center=None):
+    """Run one tile, optionally retaining floating-point model output."""
     h, w = tile.shape[:2]
     if mode == 'gray_psfenc':
         if tile.ndim == 3:
             tile = cv2.cvtColor(tile, cv2.COLOR_RGB2GRAY)
         lq = tile.astype(np.float32)[..., None] / 255.0
+    elif getattr(net, 'condition', None) is not None:
+        lq = tile.astype(np.float32) / 255.0
+        if net.condition.needs_xy:
+            xs = 2 * (left + np.arange(w, dtype=np.float32)) / max(img_w - 1, 1) - 1
+            ys = 2 * (top + np.arange(h, dtype=np.float32)) / max(img_h - 1, 1) - 1
+            lq = np.concatenate((lq, np.stack(np.meshgrid(xs, ys), axis=2)), axis=2)
     elif mode in ('base', 'rgb_psfenc'):
         lq = tile.astype(np.float32) / 255.0
     else:  # rgb_xy
@@ -172,17 +196,72 @@ def process_tile(net,
             tile.astype(np.float32) / 255.0, xy
         ], axis=2)
 
+    if linear_rgb and input_domain == 'srgb':
+        lq[:, :, :3] = srgb_to_linear(lq[:, :, :3])
     lq_t = torch.from_numpy(lq.transpose(2, 0, 1)).unsqueeze(0).to(device)
     kwargs = {}
     if kernel is not None:
         kwargs['kernel'] = kernel.unsqueeze(0).to(device)
 
+    condition = getattr(net, 'condition', None)
+    if core_center is not None and getattr(condition, 'use_position', False):
+        cx, cy = core_center
+        kwargs['position'] = lq_t.new_tensor(
+            [[2 * cx / max(img_w - 1, 1) - 1,
+              2 * cy / max(img_h - 1, 1) - 1]])
+
     with torch.no_grad():
         pred = net(lq_t, **kwargs)
 
     pred_np = pred.squeeze(0).cpu().numpy().transpose(1, 2, 0)
-    pred_np = np.clip(pred_np, 0, 1)
-    return (pred_np * 255).round().astype(np.uint8)
+    return pred_np if as_float else _prediction_to_uint8(pred_np, linear_rgb)
+
+
+def _inference_core_tiles(net, image, device, mode, psf_bank, sensor_size,
+                          linear_rgb, input_domain, options, stats):
+    from basicsr.utils.psf_tiling import PSFField, fuse_tiles, plan_tiles
+
+    if not isinstance(net, NAFNet):
+        raise ValueError('Core tiling requires a NAFNet backbone')
+    if mode != 'rgb_psfenc':
+        raise ValueError('Core tiling requires RGB PSF-conditioned inference')
+
+    height, width = image.shape[:2]
+    start = time.perf_counter()
+    field = PSFField(psf_bank)
+    tiles = plan_tiles(field, width, height, sensor_size, net.padder_size,
+                       options)
+    planning_seconds = time.perf_counter() - start
+
+    def infer_tile(tile):
+        read = tile.read
+        return process_tile(
+            net, image[read.slices], read.y, read.x, height, width, device,
+            mode, psf_bank[tile.psf_index]['kernel'], linear_rgb, input_domain,
+            as_float=True, core_center=tile.core.center)
+
+    _sync_device(device)
+    if torch.device(device).type == 'cuda':
+        torch.cuda.reset_peak_memory_stats(device)
+    start = time.perf_counter()
+    prediction, measurements = fuse_tiles(
+        tiles, width, height, net.out_channel, options, infer_tile)
+    _sync_device(device)
+    elapsed = time.perf_counter() - start
+    if stats is not None:
+        stats.update(measurements)
+        stats.update({
+            'strategy': options.strategy,
+            'shape_scale': field.shape_scale,
+            'chromatic_shift_scale': field.shift_scale,
+            'planning_seconds': planning_seconds,
+            'restore_fuse_seconds': max(
+                elapsed - stats['overlap_diagnostics_seconds'], 0.0),
+            'peak_cuda_allocated_mib': (
+                torch.cuda.max_memory_allocated(device) / 1024**2
+                if torch.device(device).type == 'cuda' else None),
+        })
+    return _prediction_to_uint8(prediction, linear_rgb)
 
 
 def inference_full(net,
@@ -192,8 +271,22 @@ def inference_full(net,
                    fixed_psf=None,
                    psf_bank=None,
                    simulate_blur=False,
-                   tile_size=None):
+                   tile_size=None,
+                   sensor_size=(SENSOR_W, SENSOR_H),
+                   psf_at_center=False,
+                   linear_rgb=False,
+                   input_domain="srgb",
+                   *,
+                   tiling_options=None,
+                   tiling_stats=None):
     """Run full-image inference with optional overlapping tiles."""
+    if tiling_options is not None:
+        if fixed_psf is not None:
+            raise ValueError('Core tiling requires a spatial PSF bank')
+        return _inference_core_tiles(
+            net, image, torch.device(device), mode, psf_bank, sensor_size,
+            linear_rgb, input_domain, tiling_options, tiling_stats)
+
     h_img, w_img = image.shape[:2]
     out_channels = 1 if mode == 'gray_psfenc' else 3
 
@@ -204,13 +297,17 @@ def inference_full(net,
         if fixed_psf is not None:
             psf_entry = fixed_psf
         elif psf_bank is not None:
-            psf_entry = select_psf(psf_bank, top, left, h_img, w_img)
+            y, x = top, left
+            if psf_at_center:
+                y += (tile.shape[0] - 1) / 2
+                x += (tile.shape[1] - 1) / 2
+            psf_entry = select_psf(psf_bank, y, x, h_img, w_img, sensor_size)
         else:
             psf_entry = None
 
         kernel = psf_entry['kernel'] if psf_entry is not None else None
         return process_tile(net, tile, top, left, h_img, w_img, device,
-                            mode, kernel)
+                            mode, kernel, linear_rgb, input_domain)
 
     if tile_size is None or (h_img <= tile_size and w_img <= tile_size):
         return run_tile(image, 0, 0)
@@ -383,6 +480,7 @@ MODES = ('base', 'rgb_xy', 'rgb_psfenc', 'gray_psfenc')
 
 def main():
     parser = argparse.ArgumentParser(description='NAFNet-PSF inference')
+    parser.add_argument('--opt', '-opt', help='Test or core tiling YAML')
     parser.add_argument(
         '--mode',
         default='base',
@@ -394,15 +492,17 @@ def main():
     parser.add_argument(
         '--model',
         type=str,
-        default=r'E:\model\NAFNet-PSF-DIV2K-width64-noise\models\net_g_190000.pth',
+        default=None,
         help='checkpoint path; auto-selects a mode-specific experiment')
     parser.add_argument('--width', type=int, default=64)
     parser.add_argument(
         '--network', choices=['local', 'nafnet'], default='local')
     parser.add_argument('--psf', type=str, default=None, help='one PSF .npz')
     parser.add_argument(
-        '--psf_dir', type=str, default='npz_07131', help='directory of PSF .npz files')
+        '--psf_dir', type=str, default=None, help='directory of PSF .npz files')
     parser.add_argument('--tile_size', type=int, default=None)
+    parser.add_argument('--input-domain', choices=['srgb', 'linear'],
+                        help='Input encoding for linear RGB experiment checkpoints')
     parser.add_argument(
         '--cfa',
         choices=['RGGB', 'GRBG', 'BGGR', 'GBRG'],
@@ -433,7 +533,37 @@ def main():
         default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args()
 
+    network_opt = None
+    tiling_options = None
+    dataset = {}
+    if args.opt:
+        opt = parse(args.opt, is_train=False)
+        network_opt = opt['network_g']
+        condition = network_opt.get('psf_condition')
+        if condition is None:
+            parser.error('--opt expects a network_g.psf_condition configuration')
+        dataset = next(iter(opt['datasets'].values()))
+        args.mode = 'rgb_psfenc' if condition.get('enabled', True) else 'base'
+        args.model = args.model or opt['path'].get('pretrain_network_g')
+        if not args.model:
+            parser.error('Use a test YAML with pretrain_network_g or supply --model')
+        tiling = dict(opt.get('adaptive_tiling', {}))
+        if tiling.pop('enabled', False):
+            from basicsr.utils.psf_tiling import TilingOptions
+
+            if args.psf or args.tile_size is not None:
+                parser.error('Core tiling uses a PSF bank and YAML tile sizes')
+            if not condition.get('enabled', True):
+                parser.error('Core tiling requires a PSF-conditioned checkpoint')
+            try:
+                tiling_options = TilingOptions(**tiling)
+            except (TypeError, ValueError) as exc:
+                parser.error(f'adaptive_tiling: {exc}')
+        elif args.tile_size is None:
+            args.tile_size = dataset.get('gt_size', 256)
     args.mode = args.mode.replace('-', '_')
+    if args.mode in ('rgb_psfenc', 'gray_psfenc') and not (args.psf or args.psf_dir):
+        args.psf_dir = dataset.get('psf_dir', 'npz_07131')
     if args.mode not in MODES:
         parser.error(
             f'Invalid mode: {args.mode} (expected ' + ', '.join(MODES) +
@@ -456,6 +586,10 @@ def main():
                      'rgb_psfenc') and args.psf is None and args.psf_dir is None:
         parser.error(f'{args.mode} requires --psf_dir or --psf')
 
+    if not args.opt and args.mode == 'base' and args.model is None:
+        legacy_path = Path(r'E:\model\NAFNet-PSF-DIV2K-width64-noise\models\net_g_190000.pth')
+        if legacy_path.is_file():
+            args.model = str(legacy_path)
     if args.model is None:
         if args.mode == 'gray_psfenc':
             exp_name = 'NAFNet-PSF-DIV2K-Gray-psfEnc-width64'
@@ -478,7 +612,7 @@ def main():
         mode=args.mode,
         width=args.width,
         device=device,
-        network=args.network)
+        network=args.network, network_opt=network_opt)
 
     fixed_psf = None
     psf_bank = None
@@ -504,6 +638,7 @@ def main():
             return None
         h_img, w_img = image.shape[:2]
         print(f'  [{Path(input_path).name}] {w_img}x{h_img}')
+        tiling_stats = {} if tiling_options is not None else None
         start = time.perf_counter()
         result = inference_full(
             net,
@@ -512,7 +647,14 @@ def main():
             mode=args.mode,
             fixed_psf=fixed_psf,
             psf_bank=psf_bank,
-            tile_size=args.tile_size)
+            tile_size=args.tile_size,
+            sensor_size=(dataset.get('sensor_w', SENSOR_W), dataset.get('sensor_h', SENSOR_H)),
+            psf_at_center=dataset.get('psf_at_center', False),
+            linear_rgb=bool(dataset.get('psf_degradation')),
+            input_domain=args.input_domain or (
+                'linear' if Path(input_path).suffix.lower() in ('.npy', '.npz') else 'srgb'),
+            tiling_options=tiling_options,
+            tiling_stats=tiling_stats)
         _sync_device(device)
         elapsed = time.perf_counter() - start
         os.makedirs(os.path.dirname(str(output_path)) or '.', exist_ok=True)
@@ -529,6 +671,15 @@ def main():
                                           output_path.suffix)
         cv2.imwrite(str(orig_path), orig)
         print(f'  Inference time: {elapsed:.2f} s')
+        if tiling_stats is not None:
+            tiling_stats['total_seconds'] = elapsed
+            metrics_path = output_path.with_suffix('.tiling.json')
+            with metrics_path.open('w', encoding='utf-8') as file:
+                json.dump(tiling_stats, file, indent=2, allow_nan=False)
+            print(f'  {tiling_stats["tile_count"]} tiles | '
+                  f'extra input {tiling_stats["extra_input_ratio"]:.1%} | '
+                  f'PSF error {tiling_stats["mean_psf_error"]:.4f}')
+            print(f'  saved: {metrics_path}')
         print(f'  saved: {output_path}')
         print(f'  saved: {orig_path} (original)')
         return elapsed
@@ -540,7 +691,7 @@ def main():
             p for p in input_path.iterdir() if p.suffix.lower() in exts)
         if not inputs:
             parser.error(f'No images found in {args.input}')
-        output_dir = Path(args.output) / args.mode
+        output_dir = Path(args.output) / (opt['name'] if args.opt else args.mode)
         output_dir.mkdir(parents=True, exist_ok=True)
         ok = 0
         timings = []

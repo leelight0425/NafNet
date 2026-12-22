@@ -15,6 +15,7 @@ from tqdm import tqdm
 
 from basicsr.models.archs import define_network
 from basicsr.models.base_model import BaseModel
+from basicsr.models.losses.reblur_loss import KernelPerturbationReblurLoss
 from basicsr.utils import get_root_logger, imwrite, tensor2img
 from basicsr.utils.dist_util import get_dist_info
 
@@ -66,6 +67,18 @@ class ImageRestorationModel(BaseModel):
         if self.cri_pix is None and self.cri_perceptual is None:
             raise ValueError('Both pixel and perceptual losses are None.')
 
+        reblur_opt = dict(train_opt.get('reblur_opt') or {})
+        self.cri_reblur = None
+        if reblur_opt.pop('enabled', False):
+            self.reblur_warmup = reblur_opt.pop('warmup_iter', 0)
+            if self.reblur_warmup < 0:
+                raise ValueError('Reblur warmup_iter must be nonnegative')
+            if not self.opt['datasets']['train'].get('psf_degradation'):
+                raise ValueError('Reblur loss requires linear RGB psf_degradation')
+            if train_opt.get('mixup', False):
+                raise ValueError('Reblur loss requires one PSF per observation. Disable mixup.')
+            self.cri_reblur = KernelPerturbationReblurLoss(**reblur_opt).to(self.device)
+
         # set up optimizers and schedulers
         self.setup_optimizers()
         self.setup_schedulers()
@@ -110,6 +123,9 @@ class ImageRestorationModel(BaseModel):
             self.kernel = data['kernel'].to(self.device)
         else:
             self.kernel = None
+        if getattr(self, 'cri_reblur', None) is not None:
+            noise_var = data.get('noise_variance')
+            self.reblur_noise_var = noise_var.to(self.device) if noise_var is not None else None
 
     def grids(self):
         b, c, h, w = self.gt.size()
@@ -228,6 +244,14 @@ class ImageRestorationModel(BaseModel):
                 loss_dict['l_style'] = l_style
 
 
+        if self.cri_reblur is not None:
+            l_reblur = self.cri_reblur(
+                self.output, self.lq, kernel, self.gt, self.reblur_noise_var)
+            if self.reblur_warmup:
+                l_reblur = l_reblur * min(current_iter / self.reblur_warmup, 1.0)
+            l_total = l_total + l_reblur
+            loss_dict['l_reblur'] = l_reblur
+
         l_total = l_total + 0. * sum(p.sum() for p in self.net_g.parameters())
 
         l_total.backward()
@@ -253,8 +277,8 @@ class ImageRestorationModel(BaseModel):
                     j = n
                 # Tile kernel if batch size changed (e.g. grids)
                 k = kernel
-                if kernel is not None and kernel.shape[0] != (j - i):
-                    k = kernel.expand(j - i, -1, -1, -1)
+                if kernel is not None:
+                    k = kernel[i:j] if kernel.shape[0] == n else kernel.expand(j - i, -1, -1, -1)
                 pred = self.net_g(self.lq[i:j], kernel=k)
                 if isinstance(pred, list):
                     pred = pred[-1]

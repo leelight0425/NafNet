@@ -6,6 +6,7 @@ import torch
 from pathlib import Path
 from scipy.ndimage import convolve
 
+from basicsr.data.psf_degradation import synthesize_psf_observation
 from basicsr.utils import img2tensor
 
 try:
@@ -35,6 +36,7 @@ class DIV2KPSFDataset:
 
     def __init__(self, opt):
         self.opt = opt
+        self.psf_degradation = opt.get('psf_degradation')
         self.phase = opt.get('phase', 'train')
         self.is_train = (self.phase == 'train')
 
@@ -113,6 +115,9 @@ class DIV2KPSFDataset:
 
     def _find_nearest_psf(self, offset_x, offset_y, img_w, img_h):
         """Find index of PSF kernel nearest to the crop offset."""
+        if self.opt.get('psf_at_center', False):
+            offset_x += (self.gt_size - 1) / 2
+            offset_y += (self.gt_size - 1) / 2
         sx, sy = self._map_offset_to_sensor(offset_x, offset_y, img_w, img_h)
         dists = np.sum((self.psf_centers - [sx, sy]) ** 2, axis=1)
         return int(np.argmin(dists))
@@ -232,8 +237,13 @@ class DIV2KPSFDataset:
         else:
             top = (h_img - self.gt_size) // 2
             left = (w_img - self.gt_size) // 2
-            rand_top = random.randint(0, h_img - self.gt_size)
-            rand_left = random.randint(0, w_img - self.gt_size)
+            seed = self.opt.get('eval_seed')
+            rng = random.Random(seed + index) if seed is not None else random
+            rand_top = rng.randint(0, h_img - self.gt_size)
+            rand_left = rng.randint(0, w_img - self.gt_size)
+            if seed is not None:
+                # Keep the sampled GT crop, XY grid and PSF on the same footprint.
+                top, left = rand_top, rand_left
             psf_idx = self._find_nearest_psf(rand_left, rand_top, w_img, h_img)
             psf_xy_top, psf_xy_left = rand_top, rand_left
 
@@ -241,16 +251,25 @@ class DIV2KPSFDataset:
 
         # ---- 5. PSF convolution: augmented GT → LQ (RGB domain) ----
         psf = self.psf_kernels[psf_idx]
-        img_lq = self._psf_convolve_rgb(img_gt, psf)
-        img_lq = np.clip(img_lq, 0.0, 1.0)
+        noise_variance = None
+        if self.psf_degradation:
+            seed = None if self.is_train else self.opt.get('eval_seed', 42) + index
+            img_gt, img_lq, psf, noise_variance = synthesize_psf_observation(
+                img_gt, psf, self._psf_convolve_rgb, self.psf_degradation, seed)
+        else:
+            img_lq = self._psf_convolve_rgb(img_gt, psf)
+            img_lq = np.clip(img_lq, 0.0, 1.0)
 
-        # ---- 5.5 Sensor noise (Poisson-Gaussian), sampled per patch ----
-        img_lq = apply_noise(img_lq, sample_noise_params(self.opt))
+            # ---- 5.5 Sensor noise (Poisson-Gaussian), sampled per patch ----
+            img_lq = apply_noise(img_lq, sample_noise_params(self.opt))
 
         # ---- 6. XY channel handling ----
         if self.use_xy:
             step_x = self.sensor_w / w_img
             step_y = self.sensor_h / h_img
+            if self.opt.get('psf_at_center', False):
+                step_x = (self.sensor_w - 1) / max(w_img - 1, 1)
+                step_y = (self.sensor_h - 1) / max(h_img - 1, 1)
             sensor_x, sensor_y = self._map_offset_to_sensor(
                 psf_xy_left, psf_xy_top, w_img, h_img)
             xy_grid = self._make_xy_grid(self.gt_size, self.gt_size,
@@ -264,7 +283,11 @@ class DIV2KPSFDataset:
         img_lq_t = img2tensor(img_lq, bgr2rgb=False, float32=True)   # (3|5, H, W)
         kernel_t = torch.from_numpy(psf.transpose(2, 0, 1)).float()  # (3, 31, 31)
 
+        extra = {}
+        if self.is_train and noise_variance is not None:
+            extra['noise_variance'] = img2tensor(noise_variance, bgr2rgb=False, float32=True)
         return {
+            **extra,
             'lq': img_lq_t,
             'gt': img_gt_t,
             'lq_path': gt_path,

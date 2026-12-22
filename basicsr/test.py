@@ -5,9 +5,9 @@
 # Copyright 2018-2020 BasicSR Authors
 # ------------------------------------------------------------------------
 import sys
-sys.path.insert(0, r'e:\code\NAFNet')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from basicsr.data import create_dataloader, create_dataset
 import logging
 import torch
 from os import path as osp

@@ -4,8 +4,10 @@
 # Modified from BasicSR (https://github.com/xinntao/BasicSR)
 # Copyright 2018-2020 BasicSR Authors
 # ------------------------------------------------------------------------
+import os
 import sys
-sys.path.insert(0, r'E:\code\NAFNet')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import argparse
 import datetime
 import logging
@@ -189,7 +191,6 @@ def main():
 
     # automatic resume ..
     state_folder_path = osp.join(opt['path']['root'], 'experiments', opt['name'], 'training_states')
-    import os
     try:
         states = os.listdir(state_folder_path)
     except:
@@ -337,6 +338,5 @@ def main():
 
 
 if __name__ == '__main__':
-    import os
     os.environ['GRPC_POLL_STRATEGY']='epoll1'
     main()

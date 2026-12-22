@@ -1,0 +1,70 @@
+# NAFNet / E 组 / 测试 / 均值核，多尺度 FiLM
+# 请在项目根目录运行，先核对 DIV2K 与 PSF 数据路径。
+name: NAFNet_PSF_E_mean_film_test
+model_type: ImageRestorationModel
+scale: 1
+num_gpu: 1
+manual_seed: 42
+
+datasets:
+  test:
+    name: DIV2K_valid_HR
+    type: DIV2KPSFDataset
+    dataroot_gt: ./datasets/DIV2K/DIV2K_valid_HR
+    psf_dir: ./npz_07131
+    psf_at_center: true
+    gt_size: 256
+    use_flip: false
+    use_rot: false
+    io_backend:
+      type: disk
+    eval_seed: 42
+    # 线性 RGB 域实测 PSF 退化；噪声与核扰动为 0，仅消融条件编码
+    psf_degradation:
+      noise_std: 0
+      shot_scale: 0
+      input_shift_std: 0
+      input_log_scale_std: 0
+
+network_g:
+  type: NAFNet
+  img_channel: 3
+  out_channel: 3
+  width: 64
+  enc_blk_nums: [1, 1, 1, 28]
+  middle_blk_num: 1
+  dec_blk_nums: [1, 1, 1, 1]
+  psf_condition:
+    enabled: true  # 是否向网络提供 PSF，关闭时仍用同一 PSF 合成模糊
+    encoding: mean  # mean 或 rgb，共享单通道编码器
+    use_shift: false  # 相对 G 的 R、B 质心偏移，顺序为 dx_R, dy_R, dx_B, dy_B
+    shift_scale: 1.0  # 位移除以此像素数
+    recenter: false  # 仅适用于 rgb 且 use_shift 为 true
+    use_xy: true  # 把逐像素 XY 拼入图像输入
+    use_position: true  # 把图块中心 XY 加入条件向量
+    feat_dim: 16
+    injection: film  # concat 或 film
+    film_stages: [enc1, enc2, enc3, enc4, middle]  # 仅 film 生效，可选 dec1 至 dec4
+
+path:
+  pretrain_network_g: ./experiments/NAFNet_PSF_E_mean_film/models/net_g_latest.pth
+  strict_load_g: true
+  resume_state: null
+
+val:
+  save_img: true
+  rgb2bgr: true
+  use_image: true
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+    ssim:
+      type: calculate_ssim
+      crop_border: 0
+      test_y_channel: false
+
+dist_params:
+  backend: nccl
+  port: 29500
